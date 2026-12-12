@@ -303,7 +303,9 @@ public static class PasteService
                 if (column.Type is ColumnType.Id)
                     continue;
 
-                row.Set(columnName, values[columnOffset]);
+                var value = values[columnOffset];
+                // The clipboard represents blank cells as JSON null.
+                row.Set(columnName, column.Optional && value is CdbValue.Null ? null : value);
             }
 
             if (idColumn is not null)

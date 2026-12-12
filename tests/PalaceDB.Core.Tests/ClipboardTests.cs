@@ -191,6 +191,24 @@ public class ClipboardTests
     }
 
     [Fact]
+    public void InsertOmitsBlankOptionalFlagsAndKeepsExplicitMasks()
+    {
+        var (db, sheet) = Setup();
+        sheet.GetColumn("tags")!.Optional = true;
+        sheet.Lines[0].Remove("tags");
+        var text = ClipboardService.Serialize(sheet, new[] { 0, 1, 2 }, new[] { "tags" }, true);
+        var payload = ClipboardService.Deserialize(text)!;
+
+        var command = PasteService.BuildInsert(sheet, 0, payload, db);
+        Assert.NotNull(command);
+        command!.Execute();
+
+        Assert.False(sheet.Lines[0].ContainsKey("tags"));
+        Assert.Equal(0, sheet.Lines[1].GetInt("tags"));
+        Assert.Equal(2, sheet.Lines[2].GetInt("tags"));
+    }
+
+    [Fact]
     public void InsertIsUndoable()
     {
         var (db, sheet) = Setup();
