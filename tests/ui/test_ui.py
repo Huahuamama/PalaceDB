@@ -1349,6 +1349,59 @@ check("the preview uses the table variables",
           && Math.round(row.getBoundingClientRect().height) === 38;
       })()""") is True)
 
+# --- the table font is picked from what is actually installed
+# The page cannot enumerate fonts, so the host sends the list with the start-up information.
+# The choice belongs to the table alone: menus, dialogs and the toolbar keep the shipped
+# stack, otherwise picking a display face would repaint the whole window.
+BASE_STACK = ('"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Variable Text", '
+              '"Segoe UI", system-ui, sans-serif')
+font_options = evaluate("[...document.querySelectorAll('#settingsFont option')].map(o => o.value)") or []
+check("the settings window offers a table font",
+      evaluate("!!document.getElementById('settingsFont')") is True)
+check("the font list leads with the system default",
+      bool(font_options) and font_options[0] == "", font_options[:3])
+check("the host sent every installed text family",
+      len(font_options) > 100 and "Microsoft YaHei UI" in font_options, len(font_options))
+check("the Chinese faces are grouped together",
+      evaluate("[...document.querySelectorAll('#settingsFont optgroup')].map(g => g.label).join(',')")
+      == "Chinese,Other fonts",
+      evaluate("[...document.querySelectorAll('#settingsFont optgroup')].map(g => g.label + ':' + g.children.length).join(',')"))
+check("symbol and icon faces are left out",
+      not [name for name in font_options
+           if name in ("Wingdings", "Webdings", "Marlett", "Symbol",
+                       "Segoe MDL2 Assets", "Segoe Fluent Icons")],
+      [name for name in font_options if "ding" in name or "Icon" in name])
+check("the families are named in Chinese too",
+      evaluate("""[...document.querySelectorAll('#settingsFont option')]
+        .some(o => /[\\u4e00-\\u9fff]/.test(o.textContent))""") is True,
+      evaluate("""[...document.querySelectorAll('#settingsFont option')]
+        .slice(0, 4).map(o => o.textContent).join(' | ')"""))
+
+PICK_FONT = "SimSun" if "SimSun" in font_options else next(
+    (name for name in font_options[1:] if name), "")
+evaluate("""(() => {
+  const select = document.getElementById('settingsFont');
+  select.value = %s;
+  select.dispatchEvent(new Event('change', {bubbles: true}));
+})()""" % json.dumps(PICK_FONT))
+time.sleep(0.5)
+check("picking a font repaints the table at once",
+      PICK_FONT in evaluate("getComputedStyle(document.querySelector('#gridRows .cell')).fontFamily"),
+      evaluate("getComputedStyle(document.querySelector('#gridRows .cell')).fontFamily"))
+check("the chosen family leads the stack and is not repeated",
+      evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-grid').trim()")
+      == '"%s", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Variable Text", "Segoe UI", '
+         'system-ui, sans-serif' % PICK_FONT,
+      evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-grid').trim()"))
+check("the rest of the window keeps the system font",
+      evaluate("getComputedStyle(document.body).fontFamily") == BASE_STACK
+      and evaluate("document.documentElement.style.getPropertyValue('--font-ui')") == "",
+      evaluate("getComputedStyle(document.body).fontFamily"))
+check("the sample table previews the chosen font",
+      PICK_FONT in evaluate(
+          "getComputedStyle(document.querySelector('.settings-preview .sp-row')).fontFamily"),
+      evaluate("getComputedStyle(document.querySelector('.settings-preview .sp-row')).fontFamily"))
+
 # --- a bigger table font must also make the rows taller
 evaluate("""(() => {
   const input = document.querySelectorAll('.settings-range')[1];
@@ -1421,6 +1474,11 @@ check("Cancel restores the previous sizes",
 check("Cancel restores the previous palette",
       evaluate("document.body.dataset.scheme") == "light"
       and evaluate("document.body.classList.contains('theme-dark')") is False)
+check("Cancel restores the previous font",
+      evaluate("document.documentElement.style.getPropertyValue('--font-grid')") == ""
+      and evaluate("getComputedStyle(document.querySelector('#gridRows .cell')).fontFamily")
+      == BASE_STACK,
+      evaluate("getComputedStyle(document.querySelector('#gridRows .cell')).fontFamily"))
 check("the rows are back to their old height",
       evaluate("""(() => {
         const cells = [...document.querySelectorAll('#gridGutter .gutter-cell')];
@@ -1439,8 +1497,11 @@ evaluate("""(() => {
   const input = document.querySelectorAll('.settings-range')[1];
   input.value = '16';
   input.dispatchEvent(new Event('input', {bubbles: true}));
+  const font = document.getElementById('settingsFont');
+  font.value = %s;
+  font.dispatchEvent(new Event('change', {bubbles: true}));
   document.querySelector('.scheme-card[data-scheme="graphite"]').click();
-})()""")
+})()""" % json.dumps(PICK_FONT))
 time.sleep(0.4)
 evaluate("document.getElementById('modalOk').click()")
 time.sleep(0.5)
@@ -1452,7 +1513,8 @@ except ValueError:
 check("Done keeps the choice", evaluate("getComputedStyle(document.documentElement).getPropertyValue('--grid-font-size').trim()") == "16px"
       and evaluate("document.body.dataset.scheme") == "graphite")
 check("the choice is stored for the next start",
-      stored_json.get("gridFontSize") == 16 and stored_json.get("scheme") == "graphite",
+      stored_json.get("gridFontSize") == 16 and stored_json.get("scheme") == "graphite"
+      and stored_json.get("gridFont") == PICK_FONT,
       stored)
 
 # The dialog previews a palette live, which used to leave the side-car on the old one:
@@ -1489,12 +1551,27 @@ time.sleep(0.4)
 check("Restore defaults puts the sizes back",
       evaluate("[...document.querySelectorAll('.settings-range')].map(i => i.value).join(',')") == "15,14"
       and evaluate("(document.querySelector('.scheme-card.active') || {}).dataset.scheme") == "light")
+check("Restore defaults puts the system font back",
+      evaluate("document.getElementById('settingsFont').value") == ""
+      and evaluate("document.documentElement.style.getPropertyValue('--font-grid')") == "",
+      evaluate("document.getElementById('settingsFont').value"))
 evaluate("document.getElementById('modalOk').click()")
 time.sleep(0.4)
 check("the window is back to the default look",
       evaluate("document.body.dataset.scheme") == "light"
       and evaluate("getComputedStyle(document.documentElement).getPropertyValue('--grid-font-size').trim()") == "14px"
       and evaluate("__palacedb.isDark()") is False)
+
+# The font is a stored preference like the sizes, so it has to come back the same way a
+# fresh start reads it - not only while the window that set it is still open.
+evaluate("__palacedb.applySettings({...__palacedb.state.settings, gridFont: %s})" % json.dumps(PICK_FONT))
+time.sleep(0.4)
+check("a stored font is applied again the next time settings are loaded",
+      PICK_FONT in evaluate("getComputedStyle(document.querySelector('#gridRows .cell')).fontFamily")
+      and (json.loads(evaluate("localStorage.getItem('palacedb.settings')") or "{}")).get("gridFont") == PICK_FONT,
+      evaluate("localStorage.getItem('palacedb.settings')"))
+evaluate("__palacedb.applySettings({...__palacedb.state.settings, gridFont: ''})")
+time.sleep(0.3)
 
 # --- a wrapped value makes its row taller, so the whole text stays readable
 text_col = evaluate("__palacedb.grid.columns.findIndex(c => c.type === 'Text')")

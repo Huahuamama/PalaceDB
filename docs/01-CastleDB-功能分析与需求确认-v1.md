@@ -597,11 +597,12 @@ interface IUndoableCommand {
 | 项 | 决议 |
 | --- | --- |
 | 入口 | View ▸ Settings...（`Ctrl+,`）/ 工具栏的设置按钮 |
+| 表格字体 | 下拉选择本机字体，默认「系统默认（微软雅黑 UI）」。列表由宿主枚举 `Fonts.SystemFontFamilies`，**只滤掉字体 API 标记为符号字体的族**（`GlyphTypeface.Symbol`，即 Wingdings / Webdings / Marlett / Segoe MDL2 Assets 这类图标字体），其余全部可选；能画「中」的族在「Chinese」分组里、其余在「Other fonts」，按中文名显示（如「宋体 (SimSun)」）；**只作用于表格**（表头、单元格、行号、单元格编辑器），菜单/工具栏/对话框始终用系统字体栈；所选字体只是排在字体栈最前，缺字回落系统字体 |
 | 界面字体大小 | 12–20px，默认 15px，作用于菜单、工具栏、对话框、状态栏 |
 | 表格文本大小 | 10–20px，默认 14px，作用于表头、单元格、行号；**行高随字号联动**（`round(字号 × 2.72)`），保证两行文本仍放得下 |
 | 配色方案 | 九套：Daylight（浅）/ Midnight（深）/ Graphite（中性灰深）/ Deep Sea（深蓝）/ Sandstone（暖米）/ Blush（粉）/ Lilac（淡紫）/ Olive（橄榄绿）/ Mint（薄荷绿），默认 Daylight |
 | 生效方式 | 即时生效（窗口本身就是预览）；Cancel 还原打开前的值，Done 才落盘 |
-| 存储位置 | **字号**存浏览器本地存储（`palacedb.settings`），全局生效；**配色**存文件的 `X.cdb.meta.json`（`appearance.scheme`），随文件走。两者都不写进 `.cdb`，都不产生未保存标记 |
+| 存储位置 | **表格字体与两个字号**存浏览器本地存储（`palacedb.settings`），全局生效；**配色**存文件的 `X.cdb.meta.json`（`appearance.scheme`），随文件走。三者都不写进 `.cdb`，都不产生未保存标记 |
 | 配色集中管理 | 全部颜色变量集中在 `web/css/themes.css`，加一套配色 = 复制一个 `body[data-scheme="…"]` 块 + 在 `settings.js` 的 `SCHEMES` 里登记 |
 
 ### 4.12 保存与备份（C1）

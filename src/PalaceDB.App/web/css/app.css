@@ -11,6 +11,9 @@
 
   /* --- typography ----------------------------------------------------- */
   --font-ui: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* The table has its own family so the Settings window can change it without touching
+     menus, dialogs or the toolbar. It ships with the same stack. */
+  --font-grid: var(--font-ui);
   --font-mono: "Cascadia Mono", "Consolas", monospace;
   --font-size: 15px;
   --font-size-small: 13px;
@@ -1051,6 +1054,9 @@ body.sidebar-collapsed .sidebar-collapse svg { transform: scaleX(-1); }
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
+  /* Everything inside the table - headers, cells, row numbers, the cell editor and its
+     dropdown - inherits the table font from here. Menus and dialogs are outside it. */
+  font-family: var(--font-grid);
 }
 
 .grid.visible { display: grid; }
@@ -1921,6 +1927,7 @@ body.sidebar-collapsed .toolbar { padding-left: 42px; }
   display: grid;
   grid-template-columns: 90px minmax(0, 1fr) 70px;
   font-size: var(--grid-font-size);
+  font-family: var(--font-grid);
 }
 
 .sp-head {
@@ -2008,6 +2015,25 @@ body.sidebar-collapsed .toolbar { padding-left: 42px; }
   min-width: 0;
   accent-color: var(--accent);
   cursor: default;
+}
+
+/* The font list is as wide as the sliders and their readout together, so the three rows
+   keep one right edge. */
+.settings-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--grid-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  padding: 5px 7px;
+  cursor: default;
+}
+
+.settings-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .settings-value {

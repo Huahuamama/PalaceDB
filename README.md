@@ -19,6 +19,8 @@ PalaceDB is a Windows desktop editor for CastleDB .cdb game data files. It provi
 - Public enum / flags types shared by several columns, edited in one place.
 - Auto-increment integer ID columns and per-row unique `Guid` values.
 - Row groups that fold under their separator heading, and columns that can be hidden.
+- A table font picked from every text font installed on the machine (icon fonts excluded),
+  two text sizes and nine colour schemes, all previewed live in Settings.
 - Undo and redo.
 - Automatic backups and recovery.
 - Reopens the most recent database on start-up; recent files open in their own window.
@@ -120,6 +122,8 @@ PalaceDB 是一个 Windows 桌面端编辑器，用于编辑 [CastleDB](https://
 - 支持公共枚举 / 标志类型：一份定义被多列共用，改一处全部同步。
 - 支持自增整数 ID 列，以及每行唯一的 `Guid`。
 - 支持按分隔线标题折叠整组行，以及隐藏 / 显示列（都不改动 `.cdb`）。
+- 支持换表格字体（列出本机全部文本字体，图标字体除外，中文单独分组）、调字号、换配色，
+  设置窗口内即时预览；字体只作用于表格，菜单和对话框不受影响。
 - 支持撤销和重做。
 - 自动备份与数据恢复。
 - 启动时自动打开最近编辑过的数据库；最近文件在新窗口中打开。
