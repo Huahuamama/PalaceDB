@@ -8,6 +8,7 @@ import { onSearchResults, resetSearch } from './findbar.js';
 import { applyImages } from './images.js';
 import { renderRecentFiles, showAbout } from './menus.js';
 import { editor, flags, grid, state, subPanels } from './session.js';
+import { setFontChoices } from './settings.js';
 import { showMergeReport } from './settingsdlg.js';
 import { showSubValueEditor } from './subvalues.js';
 import { showColumnImpact, showTemplateReport } from './templates.js';
@@ -33,6 +34,8 @@ onMessage((message) => {
       break;
     case 'appInfo':
       state.appInfo = message.payload;
+      // The interface font picker is filled from what is actually installed.
+      setFontChoices(message.payload.fonts);
       if (flags.pendingAbout) {
         flags.pendingAbout = false;
         showAbout(message.payload);

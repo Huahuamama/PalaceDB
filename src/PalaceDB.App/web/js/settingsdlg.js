@@ -1,15 +1,15 @@
-// The settings window: interface text size, table text size and colour scheme.
+// The settings window: table font, interface text size, table text size and colour scheme.
 //
 // Every change is applied as it is made, so the window doubles as the preview - the
 // sample table at the top uses the same variables as the real one.
 
 import { openModal } from './dialogs.js';
 import { grid, state } from './session.js';
-import { DEFAULTS, GRID_SIZE, SCHEMES, UI_SIZE } from './settings.js';
+import { DEFAULTS, GRID_SIZE, SCHEMES, SYSTEM_STACK, UI_SIZE, getFontChoices } from './settings.js';
 import { applySettings } from './viewoptions.js';
 
 /**
- * The settings window: interface text size, table text size and colour scheme.
+ * The settings window: table font, interface text size, table text size and colour scheme.
  *
  * Every change is applied as it is made, so the window doubles as the preview — the
  * sample table at the top uses the same variables as the real one. Cancel puts the
@@ -44,7 +44,7 @@ function buildSettings(draft) {
   wrap.className = 'settings';
 
   // A miniature of the window itself: the bar follows the interface size, the table
-  // follows the table size, and both follow the palette.
+  // follows the table font and size, and both follow the palette.
   const preview = document.createElement('div');
   preview.className = 'settings-preview';
   preview.innerHTML =
@@ -62,6 +62,13 @@ function buildSettings(draft) {
 
   const sizes = document.createElement('div');
   sizes.className = 'settings-group';
+  const fontRow = buildFontRow({
+    get: () => draft.gridFont,
+    set: (value) => {
+      draft.gridFont = value;
+      applySettings(draft, { persist: false });
+    },
+  });
   const uiRow = buildSizeRow({
     label: 'Interface text size',
     hint: 'Menus, toolbar and dialogs',
@@ -82,7 +89,7 @@ function buildSettings(draft) {
       applySettings(draft, { persist: false });
     },
   });
-  sizes.append(uiRow.node, tableRow.node);
+  sizes.append(fontRow.node, uiRow.node, tableRow.node);
   wrap.appendChild(sizes);
 
   const schemes = document.createElement('div');
@@ -137,6 +144,7 @@ function buildSettings(draft) {
   reset.addEventListener('click', () => {
     Object.assign(draft, DEFAULTS);
     applySettings(draft, { persist: false });
+    fontRow.sync();
     uiRow.sync();
     tableRow.sync();
     markScheme();
@@ -195,6 +203,72 @@ function buildSizeRow({ label, hint, range, get, set }) {
   });
 
   control.append(input, value);
+  row.append(text, control);
+  sync();
+  return { node: row, sync };
+}
+
+/**
+ * The table font: every text family installed on this machine, with the system default on
+ * top and the faces that can draw Chinese in a group of their own.
+ *
+ * Icon and symbol fonts are left out by the host - picking Wingdings for a cell would show
+ * pictograms instead of the text. Each option is drawn in its own face, so the list previews
+ * what it is offering; a family that cannot draw the label falls back for that one line.
+ *
+ * A family that was chosen on another machine and is not installed here is still shown, so
+ * the window never silently claims to be on the default while the stored preference says
+ * otherwise - the text just falls back to the shipped stack.
+ */
+function buildFontRow({ get, set }) {
+  const row = document.createElement('div');
+  row.className = 'settings-row';
+
+  const text = document.createElement('div');
+  text.className = 'settings-label';
+  const name = document.createElement('span');
+  name.textContent = 'Table font';
+  const sub = document.createElement('small');
+  sub.textContent = 'Cells, headers and row numbers';
+  text.append(name, sub);
+
+  const control = document.createElement('div');
+  control.className = 'settings-control';
+
+  const select = document.createElement('select');
+  select.className = 'settings-select';
+  select.id = 'settingsFont';
+  select.setAttribute('aria-label', 'Table font');
+
+  select.appendChild(new Option('System default (Microsoft YaHei UI)', ''));
+
+  const choices = getFontChoices();
+  // Two groups keep the Chinese faces together instead of burying 宋体 in an alphabetical
+  // list of 235 families. An empty group is not added at all.
+  for (const [caption, han] of [['Chinese', true], ['Other fonts', false]]) {
+    const group = document.createElement('optgroup');
+    group.label = caption;
+    for (const font of choices.filter((item) => item.han === han)) {
+      const option = new Option(font.label, font.family);
+      // The label is short and usually Latin, so the face is recognisable on its own line.
+      option.style.fontFamily = `"${font.family}", ${SYSTEM_STACK}`;
+      group.appendChild(option);
+    }
+    if (group.children.length) select.appendChild(group);
+  }
+
+  const sync = () => {
+    const current = get();
+    // A choice made elsewhere is offered back rather than dropped to the first entry.
+    if (current && !choices.some((font) => font.family === current)) {
+      select.appendChild(new Option(`${current} (not installed)`, current));
+    }
+    select.value = current;
+  };
+
+  select.addEventListener('change', () => set(select.value));
+
+  control.appendChild(select);
   row.append(text, control);
   sync();
   return { node: row, sync };

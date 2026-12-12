@@ -1,4 +1,5 @@
-// Appearance: the size of the interface text, the size of the table text and the palette.
+// Appearance: the table font, the size of the interface text, the size of the table text and
+// the palette.
 //
 // Applying them is not just a CSS variable swap - the row height is read back by the grid
 // to place rows, editors and sub-tables - so this module also forces a re-measure.

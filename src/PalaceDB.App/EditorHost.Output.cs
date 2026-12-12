@@ -205,6 +205,9 @@ public sealed partial class EditorHost
                 ["os"] = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
                 ["dataFolder"] = App.DataFolder,
                 ["format"] = "PalaceDB .cdb (JSON, UTF-8, tab indented)",
+                // The page cannot enumerate installed fonts, so the list for the Settings
+                // window travels with the start-up information.
+                ["fonts"] = InstalledFonts(),
             },
         });
 
