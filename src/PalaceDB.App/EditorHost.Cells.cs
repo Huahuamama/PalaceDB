@@ -86,7 +86,8 @@ public sealed partial class EditorHost
     /// <summary>Clears every cell in the given rectangle (bulk clear / Delete key).</summary>
     /// <summary>
     /// Fills the selected rectangle with one value (requirement R5: Ctrl+Enter in the
-    /// cell editor). The whole fill is a single undo step.
+    /// cell editor). The whole fill is a single undo step. The Id column is filled with
+    /// numbered suffixes ("id_1", "id_2", ...) instead, see <see cref="FillService"/>.
     /// </summary>
     private void FillCells(JsonElement payload)
     {
@@ -111,21 +112,20 @@ public sealed partial class EditorHost
         if (rowIndices.Count == 0 || columnNames.Count == 0)
             return;
 
-        var text = GetString(payload, "text");
-        var builder = new MultiCellEditCommand.Builder("Fill selection");
+        // The row the value comes from keeps its Id; an older client that does not send
+        // it falls back to the first selected row.
+        var sourceRow = -1;
+        if (payload.TryGetProperty("sourceRow", out var sourceElement) && sourceElement.ValueKind == JsonValueKind.Number)
+            sourceRow = sourceElement.GetInt32();
+        if (!rowIndices.Contains(sourceRow))
+            sourceRow = rowIndices.Min();
 
+        var text = GetString(payload, "text");
+
+        MultiCellEditCommand? command;
         try
         {
-            foreach (var columnName in columnNames)
-            {
-                var column = sheet.GetColumn(columnName);
-                if (column is null || column.Type is ColumnType.Id)
-                    continue;
-
-                var value = ValueCodec.ParseText(column, text);
-                foreach (var rowIndex in rowIndices)
-                    builder.Add(sheet.Lines[rowIndex], columnName, value);
-            }
+            command = FillService.Build(sheet, rowIndices, columnNames, text, sourceRow);
         }
         catch (CdbValidationException ex)
         {
@@ -133,13 +133,15 @@ public sealed partial class EditorHost
             return;
         }
 
-        var command = builder.Build();
         if (command is null)
             return;
 
         _document.Commands.Execute(command);
         SendRows(sheetName, rowIndices.Min(), rowIndices.Max() - rowIndices.Min() + 1);
         SendDirty();
+        // A bulk fill or clear can add or remove a duplicate id or a broken reference;
+        // the rows are not sent one by one, so the status line has to be refreshed here.
+        SendFirstIssue();
     }
 
     private void ClearCells(JsonElement payload)
@@ -185,6 +187,9 @@ public sealed partial class EditorHost
         _document.Commands.Execute(command);
         SendRows(sheetName, rowIndices.Min(), rowIndices.Max() - rowIndices.Min() + 1);
         SendDirty();
+        // A bulk fill or clear can add or remove a duplicate id or a broken reference;
+        // the rows are not sent one by one, so the status line has to be refreshed here.
+        SendFirstIssue();
     }
 
     /// <summary>Runs a find query and sends the hits back to the find bar.</summary>
@@ -639,6 +644,7 @@ public sealed partial class EditorHost
                 _document.Commands.Execute(command);
                 SendRows(sheet.Name, rows.Min(), rows.Max() - rows.Min() + 1);
                 SendDirty();
+                SendFirstIssue();
             }
         }
 

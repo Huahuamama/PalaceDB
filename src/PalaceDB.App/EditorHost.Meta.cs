@@ -341,6 +341,41 @@ public sealed partial class EditorHost
     }
 
     /// <summary>
+    /// Writes the comment of one cell into the side-car. A comment is a note about the
+    /// value, not part of it, so it never touches the .cdb and never marks the document
+    /// unsaved - the same rule the colours follow.
+    /// </summary>
+    private void SetCellNote(JsonElement payload)
+    {
+        if (_document is null || _document.IsReadOnly)
+            return;
+
+        var sheetName = GetString(payload, "sheet");
+        var sheet = _document.Database.GetSheet(sheetName);
+        if (sheet is null)
+            return;
+
+        var columnName = GetString(payload, "column");
+        if (sheet.GetColumn(columnName) is null)
+        {
+            SendError($"The table '{sheet.Name}' has no column named '{columnName}'.");
+            return;
+        }
+
+        var rowIndex = GetInt(payload, "row");
+        if (rowIndex < 0 || rowIndex >= sheet.Lines.Count)
+            return;
+
+        var changed = _document.Meta.SetCellNote(
+            sheetName, RowKey(sheet, rowIndex), columnName, GetString(payload, "text"));
+        if (!changed)
+            return;
+
+        _document.SaveMeta();
+        SendRowUpdated(sheet, rowIndex);
+    }
+
+    /// <summary>
     /// Applies a background colour to the selection. The scope decides whether the
     /// colour belongs to cells, whole rows or whole columns; an empty colour clears it.
     /// </summary>

@@ -545,4 +545,113 @@ public class MetaStoreTests : IDisposable
         File.WriteAllText(MetaStore.PathFor(path), "{ not json");
         Assert.Null(MetaStore.ReadWindowState(path));
     }
+
+    // ---- comments on single cells ---------------------------------------
+
+    [Fact]
+    public void ACommentIsStoredPerCellAndComesBack()
+    {
+        var path = WriteDatabase();
+        var store = MetaStore.Load(path, Load(path));
+
+        Assert.Null(store.GetCellNote("Items", "sword", "name"));
+        Assert.True(store.SetCellNote("Items", "sword", "name", "  Repriced after the event.  "));
+        Assert.True(store.Save());
+
+        var text = File.ReadAllText(MetaStore.PathFor(path));
+        Assert.Contains("\"cellNotes\"", text);
+        Assert.Contains("Repriced after the event.", text);
+        // A comment is a note about the data, never data itself.
+        Assert.DoesNotContain("Repriced", File.ReadAllText(path));
+
+        var reloaded = MetaStore.Load(path, Load(path));
+        Assert.Equal("Repriced after the event.", reloaded.GetCellNote("Items", "sword", "name"));
+        Assert.Null(reloaded.GetCellNote("Items", "sword", "cost"));
+    }
+
+    [Fact]
+    public void SettingTheSameCommentAgainDoesNotDirtyTheFile()
+    {
+        var path = WriteDatabase();
+        var store = MetaStore.Load(path, Load(path));
+        store.SetCellNote("Items", "sword", "name", "same");
+        store.Save();
+
+        Assert.False(store.SetCellNote("Items", "sword", "name", "same"));
+        Assert.False(store.IsDirty);
+    }
+
+    [Fact]
+    public void ClearingACommentLeavesNoEmptyEntriesBehind()
+    {
+        var path = WriteDatabase();
+        var store = MetaStore.Load(path, Load(path));
+        store.SetCellNote("Items", "sword", "name", "temporary");
+
+        Assert.True(store.SetCellNote("Items", "sword", "name", "   "));
+        Assert.Null(store.GetCellNote("Items", "sword", "name"));
+        Assert.Empty(store.Document.Tables["Items"].CellNotes);
+
+        store.Save();
+        // The block itself stays, like the empty style dictionaries: an empty map is what
+        // "no comments in this table" looks like on disk.
+        var text = File.ReadAllText(MetaStore.PathFor(path));
+        Assert.Contains("\"cellNotes\": {}", text);
+        Assert.DoesNotContain("temporary", text);
+    }
+
+    [Fact]
+    public void ACommentOnAColumnThatNoLongerExistsIsForgotten()
+    {
+        var path = WriteDatabase();
+        var store = MetaStore.Load(path, Load(path));
+        store.SetCellNote("Items", "sword", "cost", "checked");
+
+        store.Document.RemoveColumn("Items", "cost");
+        store.Document.SyncWith(Load(path));
+
+        Assert.All(store.Document.Tables["Items"].CellNotes.Values, notes => Assert.Empty(notes));
+    }
+
+    [Fact]
+    public void ShiftRowKeysMovesCommentsOfIndexedSheets()
+    {
+        const string json = """
+{
+	"sheets": [
+		{
+			"name": "T",
+			"columns": [
+				{
+					"typeStr": "1",
+					"name": "label"
+				}
+			],
+			"lines": [
+				{
+					"label": "a"
+				},
+				{
+					"label": "b"
+				}
+			]
+		}
+	],
+	"customTypes": []
+}
+""";
+        var path = _temp.WriteFile("NoIdNotes.cdb", json);
+        var store = MetaStore.Load(path, Load(path));
+        var sheet = Load(path).GetSheet("T")!;
+
+        store.SetCellNote("T", "0", "label", "first");
+        store.SetCellNote("T", "1", "label", "second");
+
+        store.ShiftRowKeys("T", fromIndex: 0, delta: 1, sheet);
+
+        // The rows moved down, so their comments moved with them.
+        Assert.Equal("first", store.GetCellNote("T", "1", "label"));
+        Assert.Equal("second", store.GetCellNote("T", "2", "label"));
+        Assert.Null(store.GetCellNote("T", "0", "label"));
+    }
 }

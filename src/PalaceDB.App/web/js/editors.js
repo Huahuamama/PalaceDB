@@ -760,6 +760,8 @@ export class CellEditor {
         this.grid.selectedRowIndices(),
         this.grid.selectedColumnNames(),
         value,
+        // The edited cell is the one the value comes from, so it keeps its Id.
+        row,
       );
       return;
     }

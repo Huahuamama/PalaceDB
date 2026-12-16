@@ -506,6 +506,55 @@ check("the fill is one undo step",
           "JSON.stringify([0,1,2].map(r => __palacedb.grid.cellValue(r,%d).t))" % text_a))
       == copied_column)
 
+# --- Ctrl+Enter on an Id column: the cursor cell keeps its id, the other filled rows
+# get "_1", "_2", ... instead of a duplicate (an Id has to stay unique).
+ID_COL = evaluate("__palacedb.grid.columns.findIndex(c => c.type === 'Id')")
+check("the table has an id column to fill", ID_COL >= 0, ID_COL)
+if ID_COL >= 0:
+    ids_before = json.loads(evaluate(
+        "JSON.stringify([0,1,2].map(r => __palacedb.grid.cellValue(r,%d).t))" % ID_COL))
+    evaluate("__palacedb.grid.moveCursor(0,%d)" % ID_COL)
+    evaluate("__palacedb.grid.moveCursor(2,%d,true)" % ID_COL)
+    time.sleep(0.3)
+    evaluate("document.getElementById('gridBody').dispatchEvent("
+             "new KeyboardEvent('keydown', {key:'Enter', ctrlKey:true, bubbles:true}))")
+    time.sleep(1.0)
+    ids_filled = json.loads(evaluate(
+        "JSON.stringify([0,1,2].map(r => __palacedb.grid.cellValue(r,%d).t))" % ID_COL))
+    seed = ids_before[2]
+    check("Ctrl+Enter on the id column suffixes the filled ids",
+          ids_filled == [seed + "_1", seed + "_2", seed], (ids_before, ids_filled))
+    evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true}))")
+    time.sleep(0.8)
+    check("the id fill undoes in one step",
+          json.loads(evaluate(
+              "JSON.stringify([0,1,2].map(r => __palacedb.grid.cellValue(r,%d).t))" % ID_COL))
+          == ids_before, ids_before)
+
+    # The editor path: the edited cell is the seed, even when the selection was made
+    # from the bottom up (cursor ends up on the top row).
+    evaluate("__palacedb.grid.moveCursor(2,%d)" % ID_COL)
+    evaluate("__palacedb.grid.moveCursor(0,%d,true)" % ID_COL)
+    evaluate("__palacedb.grid.onEditRequest(0,%d)" % ID_COL)
+    wait_for("!!document.querySelector('.editor-input')", 5)
+    evaluate("""(() => {
+      const i = document.querySelector('.editor-input');
+      i.value = 'fresh';
+      i.dispatchEvent(new Event('input', {bubbles: true}));
+      i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true}));
+    })()""")
+    time.sleep(1.0)
+    ids_edited = json.loads(evaluate(
+        "JSON.stringify([0,1,2].map(r => __palacedb.grid.cellValue(r,%d).t))" % ID_COL))
+    check("Ctrl+Enter in the editor seeds the id column from the edited cell",
+          ids_edited == ["fresh", "fresh_1", "fresh_2"], ids_edited)
+    evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true}))")
+    time.sleep(0.8)
+    check("undoing the editor fill brings the ids back",
+          json.loads(evaluate(
+              "JSON.stringify([0,1,2].map(r => __palacedb.grid.cellValue(r,%d).t))" % ID_COL))
+          == ids_before, ids_before)
+
 # --- row operations
 # The toolbar button appends, so the cursor is parked on the first row first: a new row
 # belongs at the end of the table, not above whatever the cursor happens to be on.
@@ -1295,6 +1344,132 @@ check("the cell menu no longer carries row actions",
 evaluate("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))")
 time.sleep(0.3)
 check("context menu closes on Escape", evaluate("document.getElementById('contextMenu').hidden"))
+
+# --- cell comments (C14 / R17)
+# A comment is a note about a value, not part of it: it lives in the side-car, the cell
+# gets a red corner and the text is its tooltip. The menu is named after the state of the
+# cell, so "Add" turns into "Edit" / "Delete" once one is written.
+note_col = evaluate("__palacedb.grid.columns.findIndex(c => c.type === 'Text')")
+if note_col is None or note_col < 0:
+    note_col = 2
+NOTE_CELL = '.cell[data-row="2"][data-col="%d"]' % note_col
+NOTE_TEXT = "Checked against the client's sheet."
+NOTE_EDITED = "Checked twice - the second pass found a typo."
+
+
+def open_cell_menu():
+    evaluate("""(() => {
+      const cell = document.querySelector('%s');
+      if (!cell) return;
+      const box = cell.getBoundingClientRect();
+      cell.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true,
+        clientX: box.left + 12, clientY: box.top + 8,
+      }));
+    })()""" % NOTE_CELL)
+    time.sleep(0.4)
+
+
+def cell_menu_has(label):
+    return evaluate(
+        "[...document.querySelectorAll('#contextMenu .context-item')]"
+        ".some(b => b.textContent.includes(%s))" % json.dumps(label))
+
+
+def click_cell_menu(label):
+    evaluate("[...document.querySelectorAll('#contextMenu .context-item')]"
+             ".find(b => b.textContent.includes(%s)).click()" % json.dumps(label))
+
+
+def cell_has_note():
+    return evaluate("(() => { const c = document.querySelector('%s');"
+                    " return Boolean(c && c.classList.contains('has-note')); })()" % NOTE_CELL)
+
+
+def cell_tooltip():
+    return evaluate("(() => { const c = document.querySelector('%s');"
+                    " return c ? c.title : ''; })()" % NOTE_CELL)
+
+
+open_cell_menu()
+check("a cell without a comment only offers Add",
+      cell_menu_has("Add Comment") and not cell_menu_has("Edit Comment")
+      and not cell_menu_has("Delete Comment"),
+      evaluate("[...document.querySelectorAll('#contextMenu .context-label')].map(e => e.textContent).join('|')"))
+click_cell_menu("Add Comment")
+time.sleep(0.5)
+check("the comment dialog opens", evaluate("document.getElementById('modalTitle').textContent") == "Add comment")
+check("the comment box takes the keyboard",
+      evaluate("Boolean(document.activeElement && document.activeElement.classList.contains('form-textarea'))") is True,
+      evaluate("document.activeElement && document.activeElement.tagName"))
+dirty_before_note = evaluate("__palacedb.state.document.dirty")
+evaluate("""(() => {
+  const box = document.querySelector('.form-textarea');
+  box.value = %s;
+  box.dispatchEvent(new Event('input', {bubbles: true}));
+})()""" % json.dumps(NOTE_TEXT))
+evaluate("document.getElementById('modalOk').click()")
+time.sleep(1.0)
+check("the commented cell is marked", cell_has_note() is True)
+# Exactly the comment: a multi-line value puts its own text in the same tooltip, and the
+# two used to be glued together so the comment looked like it held the cell's value.
+check("hovering the cell shows the comment and nothing else",
+      (cell_tooltip() or "") == NOTE_TEXT, cell_tooltip())
+check("writing a comment does not dirty the document",
+      evaluate("__palacedb.state.document.dirty") == dirty_before_note)
+
+note_sheet = evaluate("__palacedb.state.currentSheet")
+note_meta = {}
+if os.path.exists(CDB + ".meta.json"):
+    note_meta = json.load(open(CDB + ".meta.json", encoding="utf-8"))
+note_block = json.dumps(((note_meta.get("tables") or {}).get(note_sheet) or {}).get("cellNotes"),
+                        ensure_ascii=False)
+check("the comment is stored in the side-car", NOTE_TEXT in note_block, note_block)
+check("the comment never reaches the .cdb",
+      NOTE_TEXT not in open(CDB, encoding="utf-8").read())
+
+open_cell_menu()
+check("a commented cell offers Edit and Delete instead of Add",
+      cell_menu_has("Edit Comment") and cell_menu_has("Delete Comment")
+      and not cell_menu_has("Add Comment"),
+      evaluate("[...document.querySelectorAll('#contextMenu .context-label')].map(e => e.textContent).join('|')"))
+click_cell_menu("Edit Comment")
+time.sleep(0.5)
+check("the dialog comes back with the text",
+      evaluate("document.querySelector('.form-textarea').value") == NOTE_TEXT)
+evaluate("""(() => {
+  const box = document.querySelector('.form-textarea');
+  box.value = %s;
+  box.dispatchEvent(new Event('input', {bubbles: true}));
+})()""" % json.dumps(NOTE_EDITED))
+evaluate("document.getElementById('modalOk').click()")
+time.sleep(1.0)
+check("the tooltip follows the edit",
+      NOTE_EDITED in (cell_tooltip() or "") and NOTE_TEXT not in (cell_tooltip() or ""),
+      cell_tooltip())
+
+# The comment belongs to the cell, not to the value: editing the value must keep it.
+if note_col >= 0:
+    evaluate("__palacedb.send('setCell', {sheet: __palacedb.state.currentSheet, row: 2,"
+             " column: __palacedb.grid.columns[%d].name, text: 'comment survives'})" % note_col)
+    time.sleep(1.0)
+    check("editing the cell keeps its comment", cell_has_note() is True)
+    evaluate("__palacedb.send('undo')")
+    time.sleep(1.0)
+    check("undoing that edit keeps the comment too", cell_has_note() is True)
+
+open_cell_menu()
+click_cell_menu("Delete Comment")
+time.sleep(1.0)
+check("Delete removes the corner mark", cell_has_note() is False)
+check("and the text is no longer in the tooltip", NOTE_EDITED not in (cell_tooltip() or ""),
+      cell_tooltip())
+if os.path.exists(CDB + ".meta.json"):
+    note_meta = json.load(open(CDB + ".meta.json", encoding="utf-8"))
+check("the side-car forgets the comment",
+      "cellNotes" not in json.dumps(((note_meta.get("tables") or {}).get(note_sheet) or {})
+                                    .get("cellNotes") or {}),
+      ((note_meta.get("tables") or {}).get(note_sheet) or {}).get("cellNotes"))
 
 # --- theme and layout toggles
 check("light theme is the default", evaluate("__palacedb.isDark()") is False)
@@ -2674,6 +2849,79 @@ if id_name:
     evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'z', ctrlKey:true, bubbles:true}))")
     evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'z', ctrlKey:true, bubbles:true}))")
     time.sleep(0.7)
+
+# --- two broken tables: the status line shows the first problem, then the next one
+# The bar reports one problem at a time. Fixing it used to silence the bar even when
+# another table was still broken, because only the table on screen was checked.
+def issue_text():
+    return evaluate("(() => { const e = document.getElementById('statusIssue');"
+                    " return e.hidden ? '' : e.textContent; })()") or ""
+
+
+if wait_for("document.getElementById('statusIssue').hidden", 8):
+    two_tables = json.loads(evaluate("""JSON.stringify((() => {
+      const sheets = __palacedb.state.document.sheets || [];
+      const referenced = new Set();
+      for (const s of sheets) for (const c of (s.columns || [])) if (c.refSheet) referenced.add(c.refSheet);
+      return sheets
+        .filter(s => !referenced.has(s.name) && (s.columns || []).some(c => c.type === 'Id') && s.rowCount >= 2)
+        .map(s => ({name: s.name, id: s.columns.find(c => c.type === 'Id').name}));
+    })())"""))
+    if len(two_tables) >= 2:
+        table_a, table_b = two_tables[0], two_tables[1]
+        home_sheet = evaluate("__palacedb.state.currentSheet")
+
+        def show_table(name):
+            # Through the sidebar, the way a person switches tables: the grid has to end
+            # up on that table before its ids can be read.
+            evaluate("""(() => {
+              const item = document.querySelector('.table-item[data-sheet="' + %s + '"]');
+              if (item) item.click();
+            })()""" % json.dumps(name))
+            return wait_for(
+                "__palacedb.state.currentSheet === %s && __palacedb.grid.sheet === %s"
+                " && __palacedb.grid.cache.size > 0 && __palacedb.grid.rowCount >= 2"
+                % (json.dumps(name), json.dumps(name)), 10)
+
+        def table_ids():
+            col = evaluate("__palacedb.grid.columns.findIndex(c => c.type === 'Id')")
+            return (col, evaluate("__palacedb.grid.cellValue(0, %d).t" % col),
+                    evaluate("__palacedb.grid.cellValue(1, %d).t" % col))
+
+        def set_id(table, text):
+            evaluate("__palacedb.send('setCell', {sheet: %s, row: 1, column: %s, text: %s})"
+                     % (json.dumps(table["name"]), json.dumps(table["id"]), json.dumps(text)))
+
+        check("the first table can be opened", show_table(table_a["name"]) is True)
+        col_a, id_a0, id_a1 = table_ids()
+        set_id(table_a, id_a0)
+        ok = wait_for("!document.getElementById('statusIssue').hidden && "
+                      "document.getElementById('statusIssue').textContent.includes(%s)"
+                      % json.dumps(table_a["name"]), 10)
+        check("the status line names the first broken table", ok is True, issue_text())
+
+        check("the second table can be opened", show_table(table_b["name"]) is True)
+        col_b, id_b0, id_b1 = table_ids()
+        set_id(table_b, id_b0)
+        time.sleep(0.8)
+        check("a second broken table does not replace the first report",
+              table_a["name"] in issue_text() and "Duplicate" in issue_text(), issue_text())
+
+        # Fix the first table while the second is still broken: the next problem has to
+        # take its place instead of the bar going quiet.
+        set_id(table_a, id_a1)
+        ok = wait_for("!document.getElementById('statusIssue').hidden && "
+                      "document.getElementById('statusIssue').textContent.includes(%s)"
+                      % json.dumps(table_b["name"]), 10)
+        check("fixing the first problem reveals the next one in another table", ok is True, issue_text())
+        check("the next report names its row and reason",
+              "Row 1" in issue_text() and "Duplicate" in issue_text(), issue_text())
+
+        set_id(table_b, id_b1)
+        ok = wait_for("document.getElementById('statusIssue').hidden", 10)
+        check("the status line clears once both tables are fixed", ok is True, issue_text())
+
+        show_table(home_sheet)
 
 # --- the in-cell editor is the same size as the cell it covers
 # A row is as tall as its tallest cell, so a Text cell can be several lines tall while

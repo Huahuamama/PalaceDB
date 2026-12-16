@@ -89,6 +89,14 @@ public sealed class TableMeta
     public Dictionary<string, Dictionary<string, StyleEntry>> CellStyles { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Comments written on single cells: row key → column id → text. Keyed exactly like
+    /// <see cref="CellStyles"/>, so a comment stays on its cell when the row is moved,
+    /// renamed or the column is renamed.
+    /// </summary>
+    [JsonPropertyName("cellNotes")]
+    public Dictionary<string, Dictionary<string, string>> CellNotes { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The row groups that are collapsed in the grid, each as its position among the titled
     /// headings of the table. A row number would move as soon as a row is inserted above
     /// it, and a title is not unique - one file can hold three groups called
@@ -153,11 +161,12 @@ public sealed class AppearanceMeta
 public sealed class MetaDocument
 {
     /// <summary>
-    /// Bumped to 4 when hidden columns and collapsed row groups were added. A side-car of
-    /// a newer version is treated as read-only by an older build, which is what keeps it
-    /// from silently dropping the blocks it does not understand.
+    /// Bumped to 5 when per-cell comments were added, and to 4 when hidden columns and
+    /// collapsed row groups were. A side-car of a newer version is treated as read-only by
+    /// an older build, which is what keeps it from silently dropping the blocks it does not
+    /// understand.
     /// </summary>
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
 
     [JsonPropertyName("metaVersion")]
     public int MetaVersion { get; set; } = CurrentVersion;
@@ -280,6 +289,8 @@ public sealed class MetaDocument
                     table.ColumnStyles.Remove(id);
                     foreach (var cells in table.CellStyles.Values)
                         cells.Remove(id);
+                    foreach (var notes in table.CellNotes.Values)
+                        notes.Remove(id);
                 }
             }
         }
@@ -344,6 +355,8 @@ public sealed class MetaDocument
         table.ColumnStyles.Remove(id);
         foreach (var cells in table.CellStyles.Values)
             cells.Remove(id);
+        foreach (var notes in table.CellNotes.Values)
+            notes.Remove(id);
     }
 
     public void RenameTable(string oldName, string newName)

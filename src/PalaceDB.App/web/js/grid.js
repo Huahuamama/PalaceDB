@@ -67,8 +67,8 @@ export class Grid {
       }),
       refOptions: (column) => send('refOptions', { sheet: this.sheet, column }),
       browse: (kind, column, current) => send('browseFile', { kind, column, current }),
-      fillCells: (rows, columns, text) => send('fillCells', {
-        sheet: this.sheet, rows, columns, text,
+      fillCells: (rows, columns, text, sourceRow) => send('fillCells', {
+        sheet: this.sheet, rows, columns, text, sourceRow,
       }),
     };
 
@@ -1146,6 +1146,16 @@ export class Grid {
       } else {
         cell.textContent = '\u2026';
         cell.classList.add('state-empty');
+      }
+
+      // A comment is marked with a red corner and read in the tooltip, so a noted cell is
+      // recognisable without opening anything. The tooltip holds the comment **alone**: a
+      // multi-line or long value puts its own text in the same tooltip, and appending it
+      // made the comment look as if it contained the cell's value. A validation detail
+      // stays, because that warning is shown nowhere else.
+      if (value && value.note) {
+        cell.classList.add('has-note');
+        cell.title = value.d ? value.note + '\n\n' + value.d : value.note;
       }
 
       const isSelected = selection && selection.contains(index, colIndex);

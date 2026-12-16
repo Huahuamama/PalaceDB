@@ -472,7 +472,60 @@ public sealed class MetaStore
         MarkDirty();
     }
 
-    /// <summary>Shifts row-keyed styles when a row is inserted or removed.</summary>
+    // ---- cell comments --------------------------------------------------
+
+    /// <summary>Comment of one cell, or null when it has none.</summary>
+    public string? GetCellNote(string sheetName, string rowKey, string columnName)
+    {
+        var table = GetTable(sheetName);
+        if (table is null)
+            return null;
+        var id = Document.FindColumnId(sheetName, columnName);
+        if (id is null || !table.CellNotes.TryGetValue(rowKey, out var notes))
+            return null;
+        return notes.TryGetValue(id, out var note) ? note : null;
+    }
+
+    /// <summary>
+    /// Writes (or clears, when the text is blank) the comment of one cell and reports
+    /// whether anything changed. A comment is a note about the data, not data itself, so it
+    /// lives in the side-car and never marks the document unsaved.
+    /// </summary>
+    public bool SetCellNote(string sheetName, string rowKey, string columnName, string? text)
+    {
+        var table = Document.GetOrCreateTable(sheetName);
+        var id = Document.FindColumnId(sheetName, columnName);
+        if (id is null)
+            return false;
+
+        var next = string.IsNullOrWhiteSpace(text) ? null : text!.Trim();
+        var current = GetCellNote(sheetName, rowKey, columnName);
+        if (string.Equals(current, next, StringComparison.Ordinal))
+            return false;
+
+        if (next is null)
+        {
+            if (!table.CellNotes.TryGetValue(rowKey, out var existing))
+                return false;
+            existing.Remove(id);
+            if (existing.Count == 0)
+                table.CellNotes.Remove(rowKey);
+        }
+        else
+        {
+            if (!table.CellNotes.TryGetValue(rowKey, out var notes))
+            {
+                notes = new Dictionary<string, string>(StringComparer.Ordinal);
+                table.CellNotes[rowKey] = notes;
+            }
+            notes[id] = next;
+        }
+
+        MarkDirty();
+        return true;
+    }
+
+    /// <summary>Shifts row-keyed styles and comments when a row is inserted or removed.</summary>
     public void ShiftRowKeys(string sheetName, int fromIndex, int delta, SheetData sheet)
     {
         var table = Document.GetOrCreateTable(sheetName);
@@ -482,6 +535,7 @@ public sealed class MetaStore
 
         table.RowStyles = Shift(table.RowStyles, fromIndex, delta);
         table.CellStyles = ShiftNested(table.CellStyles, fromIndex, delta);
+        table.CellNotes = ShiftNested(table.CellNotes, fromIndex, delta);
         MarkDirty();
     }
 
@@ -503,10 +557,10 @@ public sealed class MetaStore
         return result;
     }
 
-    private static Dictionary<string, Dictionary<string, StyleEntry>> ShiftNested(
-        Dictionary<string, Dictionary<string, StyleEntry>> source, int from, int delta)
+    private static Dictionary<string, Dictionary<string, T>> ShiftNested<T>(
+        Dictionary<string, Dictionary<string, T>> source, int from, int delta)
     {
-        var result = new Dictionary<string, Dictionary<string, StyleEntry>>(StringComparer.Ordinal);
+        var result = new Dictionary<string, Dictionary<string, T>>(StringComparer.Ordinal);
         foreach (var kv in source)
         {
             if (!int.TryParse(kv.Key, out var index))

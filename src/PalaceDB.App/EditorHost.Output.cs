@@ -424,24 +424,25 @@ public sealed partial class EditorHost
     }
 
     /// <summary>
-    /// Reports the first validation problem of the current table so the status bar can
-    /// name the table and the row. The grid only holds the rows it has loaded, so this
-    /// is answered by the document rather than by the view.
+    /// Reports the first validation problem of the whole document so the status bar can
+    /// name the table and the row. It is not limited to the table on screen: the status
+    /// line shows one problem at a time, and fixing it has to reveal the next one even
+    /// when that one sits in another table. The grid only holds the rows it has loaded,
+    /// so this is answered by the document rather than by the view.
     /// </summary>
     private void SendFirstIssue()
     {
         if (_document is null)
             return;
 
-        var sheet = _currentSheet is null ? null : _document.Database.GetSheet(_currentSheet);
-        var issue = sheet is null ? null : SheetValidator.FirstIssue(sheet, _document.Database, _document.Index);
+        var issue = SheetValidator.FirstIssue(_document.Database, _document.Index);
 
         Send(new JsonObject
         {
             ["type"] = "firstIssue",
             ["payload"] = new JsonObject
             {
-                ["sheet"] = sheet?.Name,
+                ["sheet"] = issue?.Sheet,
                 ["row"] = issue?.Row,
                 ["column"] = issue?.Column,
                 ["detail"] = issue?.Detail,
@@ -518,6 +519,9 @@ public sealed partial class EditorHost
         Dictionary<string, StyleEntry>? cellStyles = null;
         table?.CellStyles.TryGetValue(rowKey, out cellStyles);
 
+        Dictionary<string, string>? cellNotes = null;
+        table?.CellNotes.TryGetValue(rowKey, out cellNotes);
+
         foreach (var column in sheet.Columns)
         {
             var value = row.Get(column.Name);
@@ -530,12 +534,19 @@ public sealed partial class EditorHost
                 ["d"] = display.Detail,
             };
 
-            if (cellStyles is not null &&
-                columnIds.TryGetValue(column.Name, out var columnId) &&
-                cellStyles.TryGetValue(columnId, out var cellStyle) &&
-                cellStyle.Background is { } background)
+            if (columnIds.TryGetValue(column.Name, out var columnId))
             {
-                cell["bg"] = background;
+                if (cellStyles is not null &&
+                    cellStyles.TryGetValue(columnId, out var cellStyle) &&
+                    cellStyle.Background is { } background)
+                {
+                    cell["bg"] = background;
+                }
+
+                // A comment is drawn as a corner mark and shown on hover; the text travels
+                // with the cell so the page never has to ask for it separately.
+                if (cellNotes is not null && cellNotes.TryGetValue(columnId, out var note))
+                    cell["note"] = note;
             }
 
             cells.Add(cell);

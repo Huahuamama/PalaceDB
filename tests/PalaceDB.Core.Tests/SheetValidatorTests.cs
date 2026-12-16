@@ -157,4 +157,76 @@ public class SheetValidatorTests
 
         Assert.Null(First(db, index, "Empty"));
     }
+
+    private const string TwoBrokenTables = """
+{
+	"sheets": [
+		{
+			"name": "Clean",
+			"columns": [ { "typeStr": "0", "name": "id" } ],
+			"lines": [ { "id": "a" } ],
+			"props": {}
+		},
+		{
+			"name": "First",
+			"columns": [ { "typeStr": "0", "name": "id" } ],
+			"lines": [ { "id": "x" }, { "id": "x" } ],
+			"props": {}
+		},
+		{
+			"name": "Second",
+			"columns": [
+				{ "typeStr": "0", "name": "id" },
+				{ "typeStr": "6:Clean", "name": "ref" }
+			],
+			"lines": [ { "id": "y", "ref": "ghost" } ],
+			"props": {}
+		},
+		{
+			"name": "Hidden",
+			"columns": [ { "typeStr": "0", "name": "id" } ],
+			"lines": [ { "id": "h" }, { "id": "h" } ],
+			"props": { "hide": true }
+		}
+	],
+	"customTypes": [],
+	"compress": false
+}
+""";
+
+    [Fact]
+    public void TheDocumentWideIssueIsTheFirstBrokenTableInOrder()
+    {
+        var (db, index) = Load(TwoBrokenTables);
+
+        var issue = SheetValidator.FirstIssue(db, index);
+
+        Assert.NotNull(issue);
+        Assert.Equal("First", issue!.Value.Sheet);
+        Assert.Equal(0, issue.Value.Row);
+        Assert.Contains("Duplicate", issue.Value.Detail);
+    }
+
+    [Fact]
+    public void FixingTheFirstIssueRevealsTheNextOneInAnotherTable()
+    {
+        var (db, index) = Load(TwoBrokenTables);
+
+        // Fix the duplicate in "First": the problem in "Second" has to surface next.
+        db.GetSheet("First")!.Lines[1].Set("id", new CdbValue.Str("x2"));
+        index.Invalidate("First");
+
+        var next = SheetValidator.FirstIssue(db, index);
+        Assert.NotNull(next);
+        Assert.Equal("Second", next!.Value.Sheet);
+        Assert.Equal(0, next.Value.Row);
+        Assert.Equal("ref", next.Value.Column);
+        Assert.Equal("Referenced row not found", next.Value.Detail);
+
+        // Fix that one too: nothing left (the hidden sub-table is not a table to report on).
+        db.GetSheet("Second")!.Lines[0].Set("ref", new CdbValue.Str("a"));
+        index.Invalidate("Second");
+
+        Assert.Null(SheetValidator.FirstIssue(db, index));
+    }
 }

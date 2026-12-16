@@ -525,6 +525,18 @@ html, body {
   box-shadow: 0 0 0 3px var(--accent-dim);
 }
 
+/* A multi-line field (a cell comment): the caption belongs at the top of the box, not on
+   the baseline of its first line. */
+.form-row.form-row-top { align-items: flex-start; }
+
+.form-row.form-row-top > span { padding-top: 6px; }
+
+.form-textarea {
+  min-height: 92px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
 .form-hint {
   color: var(--text-faint);
   font-size: var(--font-size-small);
@@ -1365,6 +1377,23 @@ body.sidebar-collapsed .sidebar-collapse svg { transform: scaleX(-1); }
 .cell.state-badref { color: var(--danger); font-style: italic; }
 
 .cell.state-empty { color: var(--text-faint); }
+
+/* A cell with a comment: a red corner mark, the text itself is in the tooltip. It is a
+   pseudo element rather than a background layer because the search highlight owns
+   background-image and would paint straight over it. */
+.cell.has-note { position: relative; }
+
+.cell.has-note::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-top: 7px solid var(--danger);
+  border-left: 7px solid transparent;
+  pointer-events: none;
+}
 
 .cell .badge {
   font-size: calc(var(--grid-font-size) - 2px);

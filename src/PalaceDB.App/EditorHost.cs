@@ -385,6 +385,10 @@ public sealed partial class EditorHost
                 SetStyle(payload);
                 break;
 
+            case "setCellNote":
+                SetCellNote(payload);
+                break;
+
             case "setFileScheme":
                 SetFileScheme(payload);
                 break;

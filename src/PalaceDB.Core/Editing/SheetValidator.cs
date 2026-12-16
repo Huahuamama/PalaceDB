@@ -8,6 +8,9 @@ namespace PalaceDB.Core.Editing;
 /// <param name="Detail">Short message shown to the author.</param>
 public readonly record struct SheetIssue(int Row, string Column, string Detail);
 
+/// <summary>A validation problem together with the table it sits in.</summary>
+public readonly record struct DocumentIssue(string Sheet, int Row, string Column, string Detail);
+
 /// <summary>
 /// Finds the first validation problem of a whole table.
 ///
@@ -19,6 +22,25 @@ public readonly record struct SheetIssue(int Row, string Column, string Detail);
 /// </summary>
 public static class SheetValidator
 {
+    /// <summary>
+    /// First problem of the whole document: tables in document order (hidden sub-tables
+    /// are not tables anyone opens), rows top to bottom inside each. The status bar names
+    /// one problem at a time, and fixing it has to reveal the next one — which is often
+    /// in another table, so a check limited to the current table would go silent instead.
+    /// </summary>
+    public static DocumentIssue? FirstIssue(Database database, DatabaseIndex index)
+    {
+        foreach (var sheet in database.VisibleSheets)
+        {
+            if (FirstIssue(sheet, database, index) is not { } issue)
+                continue;
+
+            return new DocumentIssue(sheet.Name, issue.Row, issue.Column, issue.Detail);
+        }
+
+        return null;
+    }
+
     public static SheetIssue? FirstIssue(SheetData sheet, Database database, DatabaseIndex index)
     {
         var idColumn = sheet.IdColumn;

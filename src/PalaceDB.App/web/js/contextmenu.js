@@ -6,6 +6,7 @@
 
 import { send } from './bridge.js';
 import { panelId } from './grid.js';
+import { noteOf } from './notes.js';
 import { currentSheetData, grid, state } from './session.js';
 import { closeAllPanels, closePanel, flushPendingEdits } from './subtables.js';
 
@@ -193,7 +194,7 @@ grid.onExpandRequest = (row, col) => {
 
 grid.onCollapseRequest = (row, col) => closePanel(panelId(row, col));
 
-grid.onContextMenu = ({ header, x, y }) => {
+grid.onContextMenu = ({ row, column, header, x, y }) => {
   if (!state.currentSheet) return;
 
   if (header) {
@@ -257,6 +258,17 @@ grid.onContextMenu = ({ header, x, y }) => {
 
   // Row operations live on the row number, not here: a cell menu is about the value under
   // the pointer, and having "delete row" next to "copy" made it too easy to hit by mistake.
+  //
+  // The comment items are named after the state of the cell under the pointer: a cell
+  // without one offers "Add", a cell with one offers "Edit" and "Delete".
+  const note = noteOf(row, column);
+  const noteItems = note
+    ? [
+        { label: 'Edit Comment...', action: 'commentCell', arg: { row, column } },
+        { label: 'Delete Comment', action: 'deleteCellComment', arg: { row, column } },
+      ]
+    : [{ label: 'Add Comment...', action: 'commentCell', arg: { row, column } }];
+
   showContextMenu(x, y, [
     { label: 'Cut', action: 'cut', shortcut: 'Ctrl+X' },
     { label: 'Copy', action: 'copy', shortcut: 'Ctrl+C' },
@@ -264,6 +276,8 @@ grid.onContextMenu = ({ header, x, y }) => {
     'sep',
     { label: 'Clear Cells', action: 'clearCells', shortcut: 'Del' },
     { label: 'Select All', action: 'selectAll', shortcut: 'Ctrl+A' },
+    'sep',
+    ...noteItems,
   ]);
 };
 

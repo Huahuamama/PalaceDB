@@ -56,7 +56,10 @@ export function openModal({ title, build, onOk, onCancel = null, okLabel = 'OK',
   modal.root.hidden = false;
 
   // A slider has nothing to select, and selecting a colour input throws in some engines.
-  const first = modal.body.querySelector('input:not([type="range"]):not([type="checkbox"]):not([type="color"]), select');
+  // A textarea counts as the first field too: a dialog built around one (a cell comment)
+  // would otherwise open with the keyboard still on the table behind it.
+  const first = modal.body.querySelector(
+    'input:not([type="range"]):not([type="checkbox"]):not([type="color"]), textarea, select');
   if (first) {
     first.focus();
     if (typeof first.select === 'function' && first.tagName === 'INPUT') first.select();
@@ -81,6 +84,9 @@ modal.root.addEventListener('keydown', (event) => {
     event.stopPropagation();
     dismissModal();
   } else if (event.key === 'Enter' && !event.shiftKey) {
+    // In a multi-line field Enter is a new line and Shift+Enter has always been one; the
+    // dialog is submitted with Ctrl+Enter, which the footer hint says.
+    if (event.target instanceof HTMLTextAreaElement && !event.ctrlKey) return;
     event.preventDefault();
     event.stopPropagation();
     if (modalSubmit && modalSubmit() !== false) closeModal();

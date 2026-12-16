@@ -4,6 +4,7 @@
 // shortcut and a menu entry cannot drift apart.
 
 import { send } from './bridge.js';
+import { deleteCellNote, promptCellNote } from './notes.js';
 import { confirmDeleteColumn, currentColumn, moveColumn, promptAddColumn, promptEditColumn } from './schema.js';
 import { currentSheetData, flags, grid, state } from './session.js';
 import { openSettings } from './settingsdlg.js';
@@ -117,6 +118,18 @@ export function runAction(action, arg) {
     case 'clearCells':
       if (grid.onClearRequest) grid.onClearRequest();
       break;
+    case 'commentCell':
+      // The menu passes the cell it was opened on: a right-click inside a block selection
+      // keeps the selection, so the cursor is not necessarily that cell.
+      if (arg && Number.isInteger(arg.row) && Number.isInteger(arg.column)) {
+        promptCellNote(arg.row, arg.column);
+      }
+      break;
+    case 'deleteCellComment':
+      if (arg && Number.isInteger(arg.row) && Number.isInteger(arg.column)) {
+        deleteCellNote(arg.row, arg.column);
+      }
+      break;
     case 'fillSelection': {
       // Without an open editor, fill the selection with the cursor cell's own value.
       if (!state.currentSheet) break;
@@ -129,6 +142,9 @@ export function runAction(action, arg) {
         rows: grid.selectedRowIndices(),
         columns: grid.selectedColumnNames(),
         text: data.t,
+        // The row the value comes from keeps it: an Id column fills the other rows with
+        // numbered suffixes, see FillService in Core.
+        sourceRow: grid.cursor.row,
       });
       break;
     }
