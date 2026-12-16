@@ -24,3 +24,7 @@ __pycache__/
 .workbuddy-ai/
 *.user
 *.suo
+
+# Local helper scripts, not part of the project
+tools/check_cards.py
+tools/cells_to_text.html
