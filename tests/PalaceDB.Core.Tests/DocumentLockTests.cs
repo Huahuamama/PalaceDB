@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using PalaceDB.Core.Document;
 using Xunit;
@@ -7,8 +6,11 @@ namespace PalaceDB.Core.Tests;
 
 /// <summary>
 /// The lock file next to a database is what tells another person (typically through a
-/// shared OneDrive folder) that the file is being edited. These tests cover taking it,
-/// refusing a live holder, replacing stale or damaged locks and refreshing the heartbeat.
+/// shared OneDrive folder) that the file is being edited. A running owner always keeps
+/// the lock (its process is alive, or from another machine its heartbeat is fresh), even
+/// with no backup. A lock is taken over by another account only when its owner is gone
+/// AND no crash backup exists; a lock with a backup stays blocked forever until the same
+/// account recovers and closes normally.
 /// </summary>
 public class DocumentLockTests : IDisposable
 {
@@ -18,10 +20,15 @@ public class DocumentLockTests : IDisposable
 
     private string NewDb(string name = "Game.cdb") => _temp.At(name);
 
-    private static LockOptions As(string user, string machine, int pid = 4242) => new()
+    /// <summary>A crash backup next to the file marks unsaved work the lock must protect.</summary>
+    private static void WriteBackup(string path) =>
+        File.WriteAllText(DocumentLock.BackupPathFor(path), "unsaved");
+
+    private static LockOptions As(string user, string machine, string? account = null, int pid = 4242) => new()
     {
         User = user,
         Machine = machine,
+        Account = account ?? $"CORP\\{user}",
         ProcessId = pid,
     };
 
@@ -40,11 +47,8 @@ public class DocumentLockTests : IDisposable
         Assert.NotNull(holder);
         Assert.Equal("alice", holder!.User);
         Assert.Equal("ALICE-PC", holder.Machine);
+        Assert.Equal("CORP\\alice", holder.Account);
         Assert.Equal("alice (ALICE-PC)", holder.Display);
-
-        var json = File.ReadAllText(DocumentLock.PathFor(path), Encoding.UTF8);
-        Assert.Contains("\"owner\"", json);
-        Assert.Contains("\"heartbeatUtc\"", json);
     }
 
     [Fact]
@@ -60,9 +64,10 @@ public class DocumentLockTests : IDisposable
     }
 
     [Fact]
-    public void ALiveLockIsNotTakenOverAndReportsItsHolder()
+    public void ALockOfAnotherAccountIsNotTakenOverAndReportsItsHolder()
     {
         var path = NewDb();
+        WriteBackup(path);
         using var first = DocumentLock.Acquire(path, As("alice", "ALICE-PC")).Lease!;
 
         var second = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
@@ -77,71 +82,192 @@ public class DocumentLockTests : IDisposable
     }
 
     [Fact]
-    public void AStaleHeartbeatCanBeTakenOver()
+    public void ALiveLockWithoutABackupStillBlocksAnotherAccount()
     {
         var path = NewDb();
-        var old = DateTime.UtcNow - TimeSpan.FromMinutes(10);
-        using var stale = DocumentLock.Acquire(path, new LockOptions
+        // A fresh heartbeat from another machine means the owner is still running.
+        using var first = DocumentLock.Acquire(path, As("alice", "ALICE-PC")).Lease!;
+
+        var second = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
+
+        Assert.False(second.Acquired);
+        Assert.Equal("alice", second.Holder!.User);
+        Assert.Equal("alice", DocumentLock.ReadHolder(path)!.User);
+    }
+
+    [Fact]
+    public void AHeartbeatWithinThirtyMinutesStillCountsAsAlive()
+    {
+        var path = NewDb();
+        using var old = DocumentLock.Acquire(path, new LockOptions
         {
+            Account = "CORP\\alice",
             User = "alice",
             Machine = "ALICE-PC",
             ProcessId = 4242,
-            NowUtc = old,
+            NowUtc = DateTime.UtcNow - TimeSpan.FromMinutes(10),
         }).Lease!;
 
-        var outcome = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
+        var second = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
 
-        Assert.True(outcome.Acquired);
-        using var fresh = outcome.Lease!;
-        Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
+        Assert.False(second.Acquired);
+        Assert.Equal("alice", second.Holder!.User);
     }
 
     [Fact]
-    public void ALockFromADeadProcessOnThisMachineIsStaleImmediately()
+    public void OnThisMachineALiveProcessKeepsTheLockWithoutABackup()
     {
         var path = NewDb();
-        var deadPid = int.MaxValue;
-        using var stale = DocumentLock.Acquire(path, new LockOptions
+        // The test process itself is alive and started before the lock was written.
+        using var first = DocumentLock.Acquire(
+            path, As("alice", Environment.MachineName, pid: Environment.ProcessId)).Lease!;
+
+        var second = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
+
+        Assert.False(second.Acquired);
+        Assert.Equal("alice", second.Holder!.User);
+        Assert.Equal("alice", DocumentLock.ReadHolder(path)!.User);
+    }
+
+    [Fact]
+    public void ALockOfACrashedSessionWithoutABackupIsTakenOver()
+    {
+        var path = NewDb();
+        // Old heartbeat from another machine: the owner is gone and nothing is unsaved.
+        var first = DocumentLock.Acquire(path, new LockOptions
         {
-            User = Environment.UserName,
-            Machine = Environment.MachineName,
-            ProcessId = deadPid,
+            Account = "CORP\\alice",
+            User = "alice",
+            Machine = "ALICE-PC",
+            ProcessId = 4242,
+            NowUtc = DateTime.UtcNow - TimeSpan.FromMinutes(45),
         }).Lease!;
+        var firstOwner = first.Holder.Owner;
 
-        // Heartbeat is current, but the process that wrote it is gone (crash).
-        var outcome = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
+        var second = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
 
-        Assert.True(outcome.Acquired);
-        using var fresh = outcome.Lease!;
+        Assert.True(second.Acquired);
+        using var lease = second.Lease!;
+        Assert.NotEqual(firstOwner, lease.Holder.Owner);
+        Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
+        Assert.Equal(lease.Holder.Owner, DocumentLock.ReadHolder(path)!.Owner);
+
+        // The old (crashed, clean) lease must not delete the new owner's lock.
+        first.Dispose();
+        Assert.Equal(lease.Holder.Owner, DocumentLock.ReadHolder(path)!.Owner);
+    }
+
+    [Fact]
+    public void ACrashedProcessOnThisMachineFreesItsLockWithoutABackup()
+    {
+        var path = NewDb();
+        // Same machine, no such process: liveness is known immediately, no heartbeat wait.
+        using var first = DocumentLock.Acquire(
+            path, As("alice", Environment.MachineName, pid: int.MaxValue)).Lease!;
+
+        var second = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
+
+        Assert.True(second.Acquired);
+        using var lease = second.Lease!;
         Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
     }
 
     [Fact]
-    public void AFreshUnreadableLockBlocksInsteadOfBeingStolen()
+    public void AnOldHeartbeatNeverUnlocksTheFileForAnotherAccount()
     {
         var path = NewDb();
-        File.WriteAllText(DocumentLock.PathFor(path), "{ half synced");
+        WriteBackup(path);
+        using var old = DocumentLock.Acquire(path, new LockOptions
+        {
+            User = "alice",
+            Machine = "ALICE-PC",
+            Account = "CORP\\alice",
+            ProcessId = 4242,
+            NowUtc = DateTime.UtcNow - TimeSpan.FromDays(1),
+        }).Lease!;
 
         var outcome = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
 
         Assert.False(outcome.Acquired);
-        Assert.NotNull(outcome.Holder);
-        Assert.Equal("another user", outcome.Holder!.User);
-        Assert.Contains("half synced", File.ReadAllText(DocumentLock.PathFor(path)));
+        Assert.Equal("alice", outcome.Holder!.User);
+        Assert.Equal("alice", DocumentLock.ReadHolder(path)!.User);
     }
 
     [Fact]
-    public void AnOldUnreadableLockIsReplaced()
+    public void TheSameAccountTakesItsOwnLockOverAfterACrash()
     {
         var path = NewDb();
-        File.WriteAllText(DocumentLock.PathFor(path), "{ broken");
-        File.SetLastWriteTimeUtc(DocumentLock.PathFor(path), DateTime.UtcNow - TimeSpan.FromMinutes(10));
+        var crashed = DocumentLock.Acquire(path, As("alice", "OLD-PC")).Lease!;
+        var crashedOwner = crashed.Holder.Owner;
 
-        var outcome = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
+        var reopened = DocumentLock.Acquire(path, As("alice", "NEW-PC"));
+
+        Assert.True(reopened.Acquired);
+        using var lease = reopened.Lease!;
+        Assert.NotEqual(crashedOwner, lease.Holder.Owner);
+        var holder = DocumentLock.ReadHolder(path)!;
+        Assert.Equal("NEW-PC", holder.Machine);
+        Assert.Equal(lease.Holder.Owner, holder.Owner);
+
+        // Releasing the old (crashed) lease must not delete the new lock.
+        crashed.Dispose();
+        Assert.True(File.Exists(DocumentLock.PathFor(path)));
+        Assert.Equal(lease.Holder.Owner, DocumentLock.ReadHolder(path)!.Owner);
+    }
+
+    [Fact]
+    public void TheSameAccountCanReopenItsOwnLockWithAnOldHeartbeat()
+    {
+        var path = NewDb();
+        using var old = DocumentLock.Acquire(path, new LockOptions
+        {
+            User = "alice",
+            Machine = "OLD-PC",
+            Account = "CORP\\alice",
+            ProcessId = 4242,
+            NowUtc = DateTime.UtcNow - TimeSpan.FromDays(1),
+        }).Lease!;
+
+        var outcome = DocumentLock.Acquire(path, As("alice", "NEW-PC"));
 
         Assert.True(outcome.Acquired);
         using var lease = outcome.Lease!;
-        Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
+        Assert.Equal("NEW-PC", DocumentLock.ReadHolder(path)!.Machine);
+    }
+
+    [Fact]
+    public void AnUnreadableLockIsKeptWhileABackupExists()
+    {
+        var path = NewDb();
+        WriteBackup(path);
+        File.WriteAllText(DocumentLock.PathFor(path), "{ half synced");
+        // Even an old unreadable lock is kept: it cannot be attributed to the same user.
+        File.SetLastWriteTimeUtc(DocumentLock.PathFor(path), DateTime.UtcNow - TimeSpan.FromDays(1));
+
+        var outcome = DocumentLock.Acquire(path, As("alice", "ALICE-PC"));
+
+        Assert.False(outcome.Acquired);
+        Assert.NotNull(outcome.Holder);
+        Assert.Equal("another user", outcome.Holder!.User);
+        Assert.Equal("{ half synced", File.ReadAllText(DocumentLock.PathFor(path)));
+    }
+
+    [Fact]
+    public void AnUnreadableLockWithoutABackupIsTakenOverOnlyWhenItIsOld()
+    {
+        var path = NewDb();
+        File.WriteAllText(DocumentLock.PathFor(path), "{ half synced");
+
+        // Freshly written garbage could be a live owner mid-sync: still blocks.
+        Assert.False(DocumentLock.Acquire(path, As("alice", "ALICE-PC")).Acquired);
+
+        // Old and with no backup: nothing unsaved, take it over.
+        File.SetLastWriteTimeUtc(DocumentLock.PathFor(path), DateTime.UtcNow - TimeSpan.FromMinutes(45));
+        var outcome = DocumentLock.Acquire(path, As("alice", "ALICE-PC"));
+
+        Assert.True(outcome.Acquired);
+        using var lease = outcome.Lease!;
+        Assert.Equal("alice", DocumentLock.ReadHolder(path)!.User);
     }
 
     [Fact]
@@ -159,14 +285,14 @@ public class DocumentLockTests : IDisposable
     }
 
     [Fact]
-    public void RefreshDoesNotOverwriteAnotherOwnersLock()
+    public void RefreshDoesNotOverwriteAnotherAccountsLock()
     {
         var path = NewDb();
+        WriteBackup(path);
         var alice = DocumentLock.Acquire(path, As("alice", "ALICE-PC")).Lease!;
-        var bob = DocumentLock.Acquire(path, As("bob", "BOB-PC"));
-        Assert.False(bob.Acquired);
+        Assert.False(DocumentLock.Acquire(path, As("bob", "BOB-PC")).Acquired);
 
-        // Alice's file was replaced by Bob's lock (for example after a long sync lag).
+        // Alice's file was removed and Bob took the lock.
         File.Delete(DocumentLock.PathFor(path));
         using var bobs = DocumentLock.Acquire(path, As("bob", "BOB-PC")).Lease!;
 
@@ -212,6 +338,7 @@ public class DocumentLockTests : IDisposable
         using var lease = DocumentLock.Acquire(path, new LockOptions
         {
             Owner = "owner-1",
+            Account = "CORP\\alice",
             User = "alice",
             Machine = "ALICE-PC",
             ProcessId = 77,
@@ -220,10 +347,60 @@ public class DocumentLockTests : IDisposable
         using var parsed = JsonDocument.Parse(File.ReadAllText(DocumentLock.PathFor(path)));
         var root = parsed.RootElement;
         Assert.Equal("owner-1", root.GetProperty("owner").GetString());
+        Assert.Equal("CORP\\alice", root.GetProperty("account").GetString());
         Assert.Equal("alice", root.GetProperty("user").GetString());
         Assert.Equal("ALICE-PC", root.GetProperty("machine").GetString());
         Assert.Equal(77, root.GetProperty("pid").GetInt32());
         Assert.True(root.TryGetProperty("acquiredUtc", out _));
         Assert.True(root.TryGetProperty("heartbeatUtc", out _));
+        Assert.False(root.TryGetProperty("display", out _));
+    }
+
+    [Fact]
+    public void IsLockedByOtherRecognisesOtherAccountsAndUnreadableLocks()
+    {
+        var path = NewDb();
+        Assert.False(DocumentLock.IsLockedByOther(path));
+
+        using (var lease = DocumentLock.Acquire(path, As("alice", "ALICE-PC", "CORP\\alice")).Lease!)
+        {
+            // A live owner blocks another account even with no backup.
+            Assert.True(DocumentLock.IsLockedByOther(path, "CORP\\bob"));
+
+            WriteBackup(path);
+            Assert.False(DocumentLock.IsLockedByOther(path, "CORP\\alice"));
+            Assert.True(DocumentLock.IsLockedByOther(path, "CORP\\bob"));
+        }
+
+        File.WriteAllText(DocumentLock.PathFor(path), "not json");
+        Assert.True(DocumentLock.IsLockedByOther(path, "CORP\\alice"));
+    }
+
+    [Fact]
+    public void IsLockedByOtherIgnoresACrashedLockWithoutABackup()
+    {
+        var path = NewDb();
+        using var crashed = DocumentLock.Acquire(path, new LockOptions
+        {
+            Account = "CORP\\alice",
+            User = "alice",
+            Machine = "ALICE-PC",
+            ProcessId = 4242,
+            NowUtc = DateTime.UtcNow - TimeSpan.FromMinutes(45),
+        }).Lease!;
+
+        Assert.False(DocumentLock.IsLockedByOther(path, "CORP\\bob"));
+    }
+
+    [Fact]
+    public void LockWritesLeaveNoTemporaryFilesBehind()
+    {
+        var path = NewDb();
+        using var lease = DocumentLock.Acquire(path, As("alice", "ALICE-PC")).Lease!;
+        lease.Refresh();
+
+        var files = Directory.GetFiles(_temp.Path);
+        Assert.Single(files);
+        Assert.EndsWith(".lock", files[0]);
     }
 }

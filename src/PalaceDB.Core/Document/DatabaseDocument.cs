@@ -234,55 +234,21 @@ public sealed class DatabaseDocument : IDisposable
 
     /// <summary>
     /// Takes the process write slot and the shared lock file together. Either both are
-    /// held (editable) or the document records why it is read-only. When the lock file
-    /// belongs to another window of this same user on this machine, the familiar
-    /// "another window" wording is used instead of "locked by yourself".
+    /// held (editable) or the document records why it is read-only.
+    /// <para>
+    /// The process slot is asked for first: a second window of this same user in this
+    /// process stays read-only ("another window"). The shared lock then only blocks other
+    /// Windows accounts; the same account takes its own lock over so a crash never locks
+    /// the user out of recovering their backup. If the shared lock blocks us, the local
+    /// slot is released quietly so it does not wake this very takeover check again.
+    /// </para>
     /// </summary>
     private bool AcquireWriteAccess()
     {
-        // Ask the shared lock file first. If it belongs to somebody else there is no
-        // reason to touch the local slot at all — releasing a slot that was just taken
-        // would announce it and could wake this very document's takeover check again.
-        var outcome = DocumentLock.Acquire(Path);
-        if (outcome.Holder is { } holder)
-        {
-            _heldPath = null;
-            _fileLock = null;
-            _blockedByFileLock = true;
-            _blockedByOtherWindow = false;
-            _lockHolder = holder;
-            IsReadOnly = true;
-            ReadOnlyReason = IsSameMachineAndUser(holder)
-                ? "it is already open in another window"
-                : "locked by " + holder.Display;
-            return false;
-        }
-
-        if (!outcome.Acquired)
-        {
-            // The lock file could not be written at all. A lock is advisory: keep editing
-            // with the local slot rather than making a writable file read-only for no reason.
-            LockWarning = outcome.Error;
-            _fileLock = null;
-            _lockHolder = null;
-            _blockedByFileLock = false;
-        }
-        else
-        {
-            LockWarning = null;
-            _fileLock = outcome.Lease;
-            _lockHolder = null;
-            _blockedByFileLock = false;
-        }
-
         if (!OpenFileRegistry.TryAcquire(Path))
         {
-            // Another window in this process holds the file. That window normally holds
-            // the lock file too, so the branch above catches it; if its lock could not be
-            // written, drop the lease we just took rather than leaving a stray lock.
-            _fileLock?.Dispose();
-            _fileLock = null;
             _heldPath = null;
+            _fileLock = null;
             _blockedByOtherWindow = true;
             _blockedByFileLock = false;
             _lockHolder = null;
@@ -291,6 +257,37 @@ public sealed class DatabaseDocument : IDisposable
             return false;
         }
 
+        var outcome = DocumentLock.Acquire(Path);
+        if (outcome.Holder is { } holder)
+        {
+            OpenFileRegistry.Release(Path, announce: false);
+            _heldPath = null;
+            _fileLock = null;
+            _blockedByFileLock = true;
+            _blockedByOtherWindow = false;
+            _lockHolder = holder;
+            IsReadOnly = true;
+            ReadOnlyReason = "locked by " + holder.Display;
+            return false;
+        }
+
+        if (outcome.Acquired)
+        {
+            _fileLock = outcome.Lease;
+            _heldPath = Path;
+            _blockedByOtherWindow = false;
+            _blockedByFileLock = false;
+            _lockHolder = null;
+            LockWarning = null;
+            IsReadOnly = false;
+            ReadOnlyReason = null;
+            return true;
+        }
+
+        // The lock file could not be written at all. A lock is advisory: keep editing
+        // with the local slot rather than making a writable file read-only for no reason.
+        LockWarning = outcome.Error;
+        _fileLock = null;
         _heldPath = Path;
         _blockedByOtherWindow = false;
         _blockedByFileLock = false;
@@ -299,10 +296,6 @@ public sealed class DatabaseDocument : IDisposable
         ReadOnlyReason = null;
         return true;
     }
-
-    private static bool IsSameMachineAndUser(LockHolder holder) =>
-        string.Equals(holder.Machine, Environment.MachineName, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(holder.User, Environment.UserName, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsFileReadOnly(string path)
     {

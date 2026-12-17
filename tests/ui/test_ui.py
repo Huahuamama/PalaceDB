@@ -33,6 +33,9 @@ shutil.copy(SOURCE, CDB)
 DATA_DIR = os.path.join(WORK, "appdata")
 os.makedirs(DATA_DIR, exist_ok=True)
 os.environ["PALACEDB_DATA_DIR"] = DATA_DIR
+# Later sections restart the app with their own env dict; inherit the fast lock heartbeat
+# so the shared-lock section does not have to wait the real five minutes for a refresh.
+os.environ["PALACEDB_LOCK_HEARTBEAT_SECONDS"] = "1"
 
 env = dict(os.environ, PALACEDB_CDP="9333", PALACEDB_BACKUP_SECONDS="2", PALACEDB_AUTOMATION="1",
            PALACEDB_LOCK_HEARTBEAT_SECONDS="1")
@@ -5646,6 +5649,7 @@ os.makedirs(LOCK_DIR, exist_ok=True)
 LOCK_DB = os.path.join(LOCK_DIR, "Locked.cdb")
 shutil.copy(evaluate("__palacedb.state.document.path"), LOCK_DB)
 LOCK_FILE = LOCK_DB + ".lock"
+LOCK_BACKUP = LOCK_DB + ".autobackup"
 
 
 def utc_iso(timestamp):
@@ -5653,9 +5657,13 @@ def utc_iso(timestamp):
 
 
 now = time.time()
+# A crash backup marks unsaved work, which is what makes another user's lock block.
+with open(LOCK_BACKUP, "w", encoding="utf-8") as handle:
+    handle.write("{}")
 with open(LOCK_FILE, "w", encoding="utf-8") as handle:
     json.dump({
         "owner": "bob-owner",
+        "account": "CORP\\bob",
         "user": "bob",
         "machine": "BOB-PC",
         "pid": 4242,
@@ -5682,6 +5690,8 @@ except Exception:
     pass
 check("the read-only window leaves the other user's lock alone",
       holder.get("owner") == "bob-owner", holder)
+check("the read-only window leaves the other user's backup alone",
+      os.path.exists(LOCK_BACKUP), os.listdir(LOCK_DIR))
 
 # The other user closes the file; the window takes the lock over by itself.
 os.remove(LOCK_FILE)
@@ -5698,15 +5708,91 @@ except Exception:
     pass
 check("the window writes its own lock file",
       isinstance(first_heartbeat, str) and bool(first_heartbeat), first_heartbeat)
-time.sleep(1.8)
-second_heartbeat = None
+# Bob's crash backup is stale now that the window took the file over; drop it so it
+# cannot interfere with the later reopen checks.
 try:
-    second_heartbeat = json.load(open(LOCK_FILE, encoding="utf-8")).get("heartbeatUtc")
-except Exception:
+    os.remove(LOCK_BACKUP)
+except OSError:
     pass
+second_heartbeat = None
+for _ in range(30):
+    time.sleep(0.3)
+    try:
+        second_heartbeat = json.load(open(LOCK_FILE, encoding="utf-8")).get("heartbeatUtc")
+    except Exception:
+        second_heartbeat = None
+    if isinstance(second_heartbeat, str) and second_heartbeat != first_heartbeat:
+        break
 check("the lock heartbeat is refreshed while the file stays open",
       isinstance(second_heartbeat, str) and second_heartbeat != first_heartbeat,
       (first_heartbeat, second_heartbeat))
+
+# A running owner keeps the lock even with no backup: a fresh heartbeat from another
+# machine still makes the file read-only for everyone else.
+LIVE_DB = os.path.join(LOCK_DIR, "Live.cdb")
+shutil.copy(LOCK_DB, LIVE_DB)
+LIVE_LOCK = LIVE_DB + ".lock"
+with open(LIVE_LOCK, "w", encoding="utf-8") as handle:
+    json.dump({
+        "owner": "bob-live",
+        "account": "CORP\\bob",
+        "user": "bob",
+        "machine": "BOB-PC",
+        "pid": 4244,
+        "acquiredUtc": utc_iso(now - 60),
+        "heartbeatUtc": utc_iso(now),
+    }, handle)
+
+evaluate("__palacedb.send('openPath', {path: %s})" % json.dumps(LIVE_DB))
+ok = wait_for("__palacedb.state.document && __palacedb.state.document.name === 'Live.cdb'", 25)
+check("a live lock without a backup still blocks other users", ok,
+      evaluate("__palacedb.state.document && __palacedb.state.document.name"))
+check("the backupless live lock opens the file read-only",
+      evaluate("__palacedb.state.document && __palacedb.state.document.readOnly") is True,
+      evaluate("__palacedb.state.document && __palacedb.state.document.readOnlyReason"))
+live_holder = {}
+try:
+    live_holder = json.load(open(LIVE_LOCK, encoding="utf-8"))
+except Exception:
+    pass
+check("the read-only window leaves the live backupless lock alone",
+      live_holder.get("owner") == "bob-live", live_holder)
+try:
+    os.remove(LIVE_LOCK)
+except OSError:
+    pass
+
+# A lock left behind by a crashed session with no backup protects nothing: the next
+# user who opens the file takes it over and replaces the lock with their own.
+CRASH_DB = os.path.join(LOCK_DIR, "Crashed.cdb")
+shutil.copy(LOCK_DB, CRASH_DB)
+CRASH_LOCK = CRASH_DB + ".lock"
+with open(CRASH_LOCK, "w", encoding="utf-8") as handle:
+    json.dump({
+        "owner": "bob-crashed",
+        "account": "CORP\\bob",
+        "user": "bob",
+        "machine": "BOB-PC",
+        "pid": 4243,
+        "acquiredUtc": utc_iso(now - 3600),
+        "heartbeatUtc": utc_iso(now - 3600),
+    }, handle)
+
+evaluate("__palacedb.send('openPath', {path: %s})" % json.dumps(CRASH_DB))
+ok = wait_for("__palacedb.state.document && __palacedb.state.document.name === 'Crashed.cdb'", 25)
+check("a lock without a backup does not block the next user", ok,
+      evaluate("__palacedb.state.document && __palacedb.state.document.name"))
+check("the window takes the backupless lock over and opens editable",
+      evaluate("__palacedb.state.document && __palacedb.state.document.readOnly") is False,
+      evaluate("__palacedb.state.document && __palacedb.state.document.readOnlyReason"))
+takeover = {}
+try:
+    takeover = json.load(open(CRASH_LOCK, encoding="utf-8"))
+except Exception:
+    pass
+check("the new editor's lock replaces the crashed one",
+      takeover.get("owner") not in (None, "bob-crashed") and takeover.get("machine") != "BOB-PC",
+      takeover)
 
 # --- starting without a file reopens the most recent database (F03)
 # The instance above has been opening files, so the recent list is populated. A launch

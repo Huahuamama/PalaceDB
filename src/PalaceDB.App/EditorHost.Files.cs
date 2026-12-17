@@ -179,9 +179,14 @@ public sealed partial class EditorHost
         if (_document is not null && !ConfirmClose())
             return;
 
+        // A file locked by another account is opened read-only: the other user's lock and
+        // backup must not be touched, so no recovery prompt and no merge run for it.
+        var lockedByOther = DocumentLock.IsLockedByOther(path);
+
         // A backup newer than the file means the previous session died with unsaved
-        // work; offer it before the file is parsed (F19).
-        if (!OfferRecovery(path))
+        // work; offer it before the file is parsed (F19). Only the owner (or an unlocked
+        // file) gets this prompt.
+        if (!lockedByOther && !OfferRecovery(path))
             return;
 
         try
@@ -193,11 +198,13 @@ public sealed partial class EditorHost
             // so another window cannot slip in and take it in between.
             using (OpenFileRegistry.DeferNotifications())
             {
+                UnsubscribeDocument();
+                _backupDebounceTimer.Stop();
                 _document?.Dispose();
                 _document = null;
                 _pendingMergePath = null;
 
-                document = OpenWithMerge(path);
+                document = lockedByOther ? DatabaseDocument.Open(path) : OpenWithMerge(path);
                 AdoptDocument(document);
             }
 
@@ -260,8 +267,10 @@ public sealed partial class EditorHost
     /// </summary>
     private void AdoptDocument(DatabaseDocument document)
     {
+        UnsubscribeDocument();
         _document?.Dispose();
         _document = document;
+        SubscribeDocument(document);
         _formatter = new CellFormatter(document.Database, document.Index);
         _images = new ImageResolver(Path.GetDirectoryName(document.Path) ?? string.Empty);
         _backupAnnounced = false;
@@ -355,6 +364,35 @@ public sealed partial class EditorHost
     }
 
     // ---------------------------------------------------------------- backup and external changes
+    private void SubscribeDocument(DatabaseDocument document)
+    {
+        UnsubscribeDocument();
+        _subscribedDocument = document;
+        document.Commands.Changed += OnDocumentCommandsChanged;
+    }
+
+    private void UnsubscribeDocument()
+    {
+        if (_subscribedDocument is null)
+            return;
+
+        _subscribedDocument.Commands.Changed -= OnDocumentCommandsChanged;
+        _subscribedDocument = null;
+    }
+
+    /// <summary>
+    /// Restarts the short backup debounce after an edit. A crash should not lose more than
+    /// the last couple of seconds, so the five-minute rolling timer alone is not enough.
+    /// </summary>
+    private void OnDocumentCommandsChanged(object? sender, EventArgs e)
+    {
+        if (_document is null || _document.IsReadOnly || !_document.IsDirty)
+            return;
+
+        _backupDebounceTimer.Stop();
+        _backupDebounceTimer.Start();
+    }
+
     /// <summary>Writes the rolling backup when the document has unsaved changes (C1).</summary>
     private void WriteAutomaticBackup()
     {
@@ -431,7 +469,7 @@ public sealed partial class EditorHost
 
     /// <summary>
     /// Notices that the shared lock file blocking this document is gone (the other user
-    /// closed the file, or left a stale lock). Runs on the watch timer, so a read-only
+    /// closed the file normally). Runs on the watch timer, so a read-only
     /// window opens up on its own shortly after the lock is released.
     /// </summary>
     private void CheckDocumentLock()
@@ -454,9 +492,10 @@ public sealed partial class EditorHost
     }
 
     /// <summary>
-    /// Rewrites the heartbeat of the lock file this window holds. If another editor took
-    /// the lock over (possible when a sync client lagged past the TTL), warn once; the
-    /// external-change check still protects the file itself.
+    /// Rewrites the heartbeat of the lock file this window holds. The heartbeat is only
+    /// informational (it never unlocks); if another account somehow claimed the lock
+    /// while this window is alive, warn once and keep going — the external-change check
+    /// still protects the file itself.
     /// </summary>
     private void RefreshDocumentLock()
     {
@@ -492,12 +531,15 @@ public sealed partial class EditorHost
             // the reloaded one, so another window cannot take the slot in the gap.
             using (OpenFileRegistry.DeferNotifications())
             {
+                UnsubscribeDocument();
+                _backupDebounceTimer.Stop();
                 _document.Dispose();
                 _document = null;
                 _formatter = null;
                 _document = DatabaseDocument.Open(path);
             }
 
+            SubscribeDocument(_document);
             _formatter = new CellFormatter(_document.Database, _document.Index);
             _backupAnnounced = false;
             _lockLostAnnounced = false;
@@ -705,6 +747,8 @@ public sealed partial class EditorHost
             return;
 
         SaveWindowPlacement();
+        UnsubscribeDocument();
+        _backupDebounceTimer.Stop();
         _document?.Dispose();
         _document = null;
         _formatter = null;
@@ -753,6 +797,11 @@ public sealed partial class EditorHost
     public bool ConfirmClose()
     {
         if (_document is null)
+            return true;
+
+        // A read-only document never owns the data on disk: another user's backup must
+        // stay where it is when this window closes.
+        if (_document.IsReadOnly)
             return true;
 
         if (!_document.IsDirty)

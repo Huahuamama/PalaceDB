@@ -55,6 +55,12 @@ public sealed partial class EditorHost
     /// <summary>Writes the rolling backup while a document has unsaved changes (C1).</summary>
     private readonly System.Windows.Threading.DispatcherTimer _backupTimer;
 
+    /// <summary>Writes a backup shortly after an edit pauses, so a crash does not lose the last few minutes.</summary>
+    private readonly System.Windows.Threading.DispatcherTimer _backupDebounceTimer;
+
+    /// <summary>The document whose command stream currently feeds the backup debounce.</summary>
+    private DatabaseDocument? _subscribedDocument;
+
     /// <summary>Polls the file timestamp to notice writes from other programs (F15).</summary>
     private readonly System.Windows.Threading.DispatcherTimer _watchTimer;
 
@@ -83,6 +89,16 @@ public sealed partial class EditorHost
         _backupTimer = new System.Windows.Threading.DispatcherTimer { Interval = BackupInterval };
         _backupTimer.Tick += (_, _) => WriteAutomaticBackup();
         _backupTimer.Start();
+
+        _backupDebounceTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(2),
+        };
+        _backupDebounceTimer.Tick += (_, _) =>
+        {
+            _backupDebounceTimer.Stop();
+            WriteAutomaticBackup();
+        };
 
         _watchTimer = new System.Windows.Threading.DispatcherTimer
         {
@@ -113,6 +129,8 @@ public sealed partial class EditorHost
     {
         OpenFileRegistry.Released -= OnWriteSlotReleased;
         _backupTimer.Stop();
+        _backupDebounceTimer.Stop();
+        UnsubscribeDocument();
         _watchTimer.Stop();
         _lockTimer.Stop();
         _document?.Dispose();
@@ -120,7 +138,7 @@ public sealed partial class EditorHost
     }
 
     /// <summary>
-    /// How often the shared lock file gets a fresh heartbeat. Thirty seconds by default;
+    /// How often the shared lock file gets a fresh heartbeat. Five minutes by default;
     /// the environment variable only exists so the end-to-end tests do not have to wait.
     /// </summary>
     private static TimeSpan LockHeartbeatInterval
@@ -130,7 +148,7 @@ public sealed partial class EditorHost
             var text = Environment.GetEnvironmentVariable("PALACEDB_LOCK_HEARTBEAT_SECONDS");
             return int.TryParse(text, out var seconds) && seconds > 0
                 ? TimeSpan.FromSeconds(seconds)
-                : TimeSpan.FromSeconds(30);
+                : TimeSpan.FromMinutes(5);
         }
     }
 

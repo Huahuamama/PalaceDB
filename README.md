@@ -25,7 +25,7 @@ PalaceDB is a Windows desktop editor for CastleDB .cdb game data files. It provi
 - Automatic backups and recovery.
 - Reopens the most recent database on start-up; recent files open in their own window.
 - Read-only access when the same database is open in another window.
-- Shared-folder collaboration: opening a database writes `X.cdb.lock` next to it, so other people opening the same file through OneDrive (or another synced folder) get it read-only until it is closed.
+- Shared-folder collaboration: opening a database writes `X.cdb.lock` next to it, so other people opening the same file through OneDrive (or another synced folder) get it read-only while the owner is running or while a crash backup (unsaved work) exists. The lock never expires while the owner is alive; the same Windows account never locks itself out; only a lock whose owner is no longer running (process gone on the same machine, or no heartbeat for 30 minutes from another machine) and that has no backup is taken over automatically.
 
 ## Installation
 
@@ -58,7 +58,7 @@ PalaceDB uses two files:
 | --- | --- |
 | `.cdb` | Table definitions, column definitions, row data, and separator metadata. |
 | `.cdb.meta.json` | Column widths, row background colors, table templates, public type definitions, hidden columns, folded row groups, window position, and theme. |
-| `.cdb.lock` | Temporary shared lock while the database is open (user, machine, heartbeat). Removed on close; not part of the data. |
+| `.cdb.lock` | Temporary shared lock while the database is open (account, user, machine, pid, heartbeat). Held while the owner is running (or a crash backup exists); taken over only when the owner is gone and no backup sits next to the file; removed on normal close; not part of the data. |
 
 The `.cdb` format is compatible with CastleDB. Untouched file content is preserved when saving.
 
@@ -132,7 +132,7 @@ PalaceDB 是一个 Windows 桌面端编辑器，用于编辑 [CastleDB](https://
 - 自动备份与数据恢复。
 - 启动时自动打开最近编辑过的数据库；最近文件在新窗口中打开。
 - 同一数据库在多个窗口打开时，后续窗口以只读模式运行。
-- 支持共享目录（OneDrive 等）多人协作：打开文件时在同目录写 `X.cdb.lock` 锁定，其他人打开同一个文件时只读，关闭后自动解锁。
+- 支持共享目录（OneDrive 等）多人协作：打开文件时在同目录写 `X.cdb.lock` 锁定，其他人打开同一个文件时只读（持有者运行中一直上锁，即使没有备份；有崩溃备份时也一直上锁）。锁不会在运行期间过期；同一个 Windows 账户不会把自己锁住；只有持有者已不在运行（同机进程退出，或跨机 30 分钟无心跳）且没有备份的锁才会被自动接管。
 
 ## 安装
 
@@ -168,7 +168,7 @@ PalaceDB 使用两个文件：
 | --- | --- |
 | `.cdb` | 数据表定义、列定义、行数据及分隔线信息。 |
 | `.cdb.meta.json` | 列宽、行底色、表模板、公共类型定义、隐藏列、折叠的行分组、窗口位置和配色。 |
-| `.cdb.lock` | 打开期间的临时共享锁（记录用户、机器、心跳），关闭时删除；不属于游戏数据。 |
+| `.cdb.lock` | 打开期间的临时共享锁（记录账户、用户、机器、进程号、心跳）：持有者运行中或有崩溃备份时一直有效，仅在持有者已停止且没有备份时可被接管，正常关闭时删除；不属于游戏数据。 |
 
 `.cdb` 与 CastleDB 格式兼容。保存时会保留未修改的文件内容。
 

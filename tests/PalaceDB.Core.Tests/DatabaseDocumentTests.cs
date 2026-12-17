@@ -531,16 +531,25 @@ public class DatabaseDocumentTests : IDisposable
         Assert.False(File.Exists(DocumentLock.PathFor(path)));
     }
 
+    private static LockOptions OtherUserOptions(string account = @"CORP\bob", DateTime? nowUtc = null) => new()
+    {
+        Account = account,
+        User = "bob",
+        Machine = "BOB-PC",
+        ProcessId = 4242,
+        NowUtc = nowUtc,
+    };
+
+    /// <summary>An unsaved backup next to the file is what makes another user's lock blocking.</summary>
+    private static void WriteBackupFor(string path) =>
+        File.WriteAllText(DocumentLock.BackupPathFor(path), "unsaved");
+
     [Fact]
     public void AFileLockedByAnotherUserOpensReadOnlyAndKeepsTheirLock()
     {
         var path = WriteSample();
-        using var other = DocumentLock.Acquire(path, new LockOptions
-        {
-            User = "bob",
-            Machine = "BOB-PC",
-            ProcessId = 4242,
-        }).Lease!;
+        WriteBackupFor(path);
+        using var other = DocumentLock.Acquire(path, OtherUserOptions()).Lease!;
 
         using (var doc = DatabaseDocument.Open(path))
         {
@@ -553,21 +562,57 @@ public class DatabaseDocumentTests : IDisposable
             Assert.False(doc.TryTakeOverWriteSlot());
         }
 
-        // Closing the read-only document must not delete the holder's lock file.
+        // Closing the read-only document must not delete the holder's lock file or backup.
         Assert.True(File.Exists(DocumentLock.PathFor(path)));
         Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
+        Assert.True(File.Exists(DocumentLock.BackupPathFor(path)));
+    }
+
+    [Fact]
+    public void ALiveLockWithoutABackupStillBlocksAnotherUser()
+    {
+        var path = WriteSample();
+        using var other = DocumentLock.Acquire(path, OtherUserOptions()).Lease!;
+
+        using (var doc = DatabaseDocument.Open(path))
+        {
+            Assert.True(doc.IsReadOnly);
+            Assert.Contains("locked by bob (BOB-PC)", doc.ReadOnlyReason);
+            Assert.True(doc.IsBlockedByFileLock);
+            Assert.Equal("bob", doc.BlockingLockHolder!.User);
+        }
+
+        Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
+    }
+
+    [Fact]
+    public void ACrashedLockWithoutABackupIsTakenOver()
+    {
+        var path = WriteSample();
+        var other = DocumentLock.Acquire(
+            path, OtherUserOptions(nowUtc: DateTime.UtcNow - TimeSpan.FromMinutes(45))).Lease!;
+
+        using (var doc = DatabaseDocument.Open(path))
+        {
+            Assert.False(doc.IsReadOnly);
+            Assert.Null(doc.ReadOnlyReason);
+            Assert.False(doc.IsBlockedByFileLock);
+            Assert.Equal(Environment.UserName, DocumentLock.ReadHolder(path)!.User);
+            Assert.NotEqual(other.Holder.Owner, DocumentLock.ReadHolder(path)!.Owner);
+
+            // The crashed owner's old lease cannot delete the new lock.
+            other.Dispose();
+            Assert.True(File.Exists(DocumentLock.PathFor(path)));
+            Assert.Equal(Environment.UserName, DocumentLock.ReadHolder(path)!.User);
+        }
     }
 
     [Fact]
     public void ALockedDocumentTakesOverWhenTheOtherUsersLockIsReleased()
     {
         var path = WriteSample();
-        var other = DocumentLock.Acquire(path, new LockOptions
-        {
-            User = "bob",
-            Machine = "BOB-PC",
-            ProcessId = 4242,
-        }).Lease!;
+        WriteBackupFor(path);
+        var other = DocumentLock.Acquire(path, OtherUserOptions()).Lease!;
 
         using var doc = DatabaseDocument.Open(path);
         Assert.True(doc.IsReadOnly);
@@ -583,21 +628,78 @@ public class DatabaseDocumentTests : IDisposable
     }
 
     [Fact]
-    public void OpeningAFileWithAStaleLockTakesItOver()
+    public void AnOldHeartbeatStillBlocksAnotherUser()
     {
         var path = WriteSample();
-        using var stale = DocumentLock.Acquire(path, new LockOptions
+        WriteBackupFor(path);
+        using var other = DocumentLock.Acquire(path, new LockOptions
         {
+            Account = @"CORP\bob",
             User = "bob",
             Machine = "BOB-PC",
             ProcessId = 4242,
-            NowUtc = DateTime.UtcNow - TimeSpan.FromMinutes(10),
+            NowUtc = DateTime.UtcNow - TimeSpan.FromDays(30),
         }).Lease!;
 
         using var doc = DatabaseDocument.Open(path);
 
+        // The lock never expires on a timer: another account stays read-only.
+        Assert.True(doc.IsReadOnly);
+        Assert.Contains("locked by bob (BOB-PC)", doc.ReadOnlyReason);
+        Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
+    }
+
+    [Fact]
+    public void TheSameAccountTakesItsOwnLockOverAfterACrash()
+    {
+        var path = WriteSample();
+        WriteBackupFor(path);
+        var crashed = DocumentLock.Acquire(path, new LockOptions
+        {
+            User = "bob",
+            Machine = "BOB-PC",
+            ProcessId = 4242,
+            NowUtc = DateTime.UtcNow - TimeSpan.FromDays(30),
+        }).Lease!;
+
+        using (var doc = DatabaseDocument.Open(path))
+        {
+            Assert.False(doc.IsReadOnly);
+            Assert.Null(doc.ReadOnlyReason);
+            Assert.False(doc.IsBlockedByFileLock);
+            Assert.NotEqual(crashed.Holder.Owner, DocumentLock.ReadHolder(path)!.Owner);
+
+            // Disposing the dead lease afterwards must not remove the new owner's lock.
+            crashed.Dispose();
+            Assert.True(File.Exists(DocumentLock.PathFor(path)));
+            Assert.Equal(Environment.UserName, DocumentLock.ReadHolder(path)!.User);
+        }
+    }
+
+    [Fact]
+    public void AnUnreadableLockBlocksAnotherUserToo()
+    {
+        var path = WriteSample();
+        WriteBackupFor(path);
+        File.WriteAllText(DocumentLock.PathFor(path), "{ not json");
+
+        using var doc = DatabaseDocument.Open(path);
+
+        Assert.True(doc.IsReadOnly);
+        Assert.Contains("locked by another user", doc.ReadOnlyReason);
+        Assert.Equal("{ not json", File.ReadAllText(DocumentLock.PathFor(path)));
+    }
+
+    [Fact]
+    public void AnOldUnreadableLockWithoutABackupIsTakenOver()
+    {
+        var path = WriteSample();
+        File.WriteAllText(DocumentLock.PathFor(path), "{ not json");
+        File.SetLastWriteTimeUtc(DocumentLock.PathFor(path), DateTime.UtcNow - TimeSpan.FromMinutes(45));
+
+        using var doc = DatabaseDocument.Open(path);
+
         Assert.False(doc.IsReadOnly);
-        Assert.Null(doc.ReadOnlyReason);
         Assert.Equal(Environment.UserName, DocumentLock.ReadHolder(path)!.User);
     }
 
@@ -626,12 +728,8 @@ public class DatabaseDocumentTests : IDisposable
     {
         var path = WriteSample();
         var busy = WriteSample("Busy.cdb");
-        using var other = DocumentLock.Acquire(busy, new LockOptions
-        {
-            User = "bob",
-            Machine = "BOB-PC",
-            ProcessId = 4242,
-        }).Lease!;
+        WriteBackupFor(busy);
+        using var other = DocumentLock.Acquire(busy, OtherUserOptions()).Lease!;
 
         using var doc = DatabaseDocument.Open(path);
         var ex = Assert.Throws<DocumentOpenException>(() => doc.SaveAs(busy));

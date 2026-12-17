@@ -53,13 +53,21 @@ public static class OpenFileRegistry
         }
     }
 
-    /// <summary>Releases the write slot, if this process holds it.</summary>
-    public static void Release(string path)
+    /// <summary>
+    /// Releases the write slot, if this process holds it. <paramref name="announce"/> is
+    /// false for a slot taken during a failed open: the document never really held the
+    /// file, so waking other windows (or this very document's takeover check) would only
+    /// cause a pointless re-entry.
+    /// </summary>
+    public static void Release(string path, bool announce = true)
     {
         var key = Normalize(path);
         lock (Gate)
         {
             if (!Held.Remove(key))
+                return;
+
+            if (!announce)
                 return;
 
             if (_batches > 0)
