@@ -510,4 +510,146 @@ public class DatabaseDocumentTests : IDisposable
 
         Assert.False(doc.HasChangedOnDisk);
     }
+
+    // ------------------------------------------------------------ shared lock (OneDrive)
+
+    [Fact]
+    public void OpeningADocumentCreatesTheSharedLockAndClosingRemovesIt()
+    {
+        var path = WriteSample();
+
+        using (var doc = DatabaseDocument.Open(path))
+        {
+            Assert.False(doc.IsReadOnly);
+            Assert.True(File.Exists(DocumentLock.PathFor(path)));
+            var holder = DocumentLock.ReadHolder(path);
+            Assert.NotNull(holder);
+            Assert.Equal(Environment.UserName, holder!.User);
+            Assert.Equal(Environment.MachineName, holder.Machine);
+        }
+
+        Assert.False(File.Exists(DocumentLock.PathFor(path)));
+    }
+
+    [Fact]
+    public void AFileLockedByAnotherUserOpensReadOnlyAndKeepsTheirLock()
+    {
+        var path = WriteSample();
+        using var other = DocumentLock.Acquire(path, new LockOptions
+        {
+            User = "bob",
+            Machine = "BOB-PC",
+            ProcessId = 4242,
+        }).Lease!;
+
+        using (var doc = DatabaseDocument.Open(path))
+        {
+            Assert.True(doc.IsReadOnly);
+            Assert.Contains("locked by bob (BOB-PC)", doc.ReadOnlyReason);
+            Assert.True(doc.IsBlockedByFileLock);
+            Assert.True(doc.IsWaitingForWriteSlot);
+            Assert.Equal("bob", doc.BlockingLockHolder!.User);
+            Assert.False(doc.Save());
+            Assert.False(doc.TryTakeOverWriteSlot());
+        }
+
+        // Closing the read-only document must not delete the holder's lock file.
+        Assert.True(File.Exists(DocumentLock.PathFor(path)));
+        Assert.Equal("bob", DocumentLock.ReadHolder(path)!.User);
+    }
+
+    [Fact]
+    public void ALockedDocumentTakesOverWhenTheOtherUsersLockIsReleased()
+    {
+        var path = WriteSample();
+        var other = DocumentLock.Acquire(path, new LockOptions
+        {
+            User = "bob",
+            Machine = "BOB-PC",
+            ProcessId = 4242,
+        }).Lease!;
+
+        using var doc = DatabaseDocument.Open(path);
+        Assert.True(doc.IsReadOnly);
+
+        other.Dispose();
+
+        Assert.True(doc.TryTakeOverWriteSlot());
+        Assert.False(doc.IsReadOnly);
+        Assert.Null(doc.ReadOnlyReason);
+        Assert.False(doc.IsBlockedByFileLock);
+        Assert.Equal(Environment.UserName, DocumentLock.ReadHolder(path)!.User);
+        Assert.True(doc.Save());
+    }
+
+    [Fact]
+    public void OpeningAFileWithAStaleLockTakesItOver()
+    {
+        var path = WriteSample();
+        using var stale = DocumentLock.Acquire(path, new LockOptions
+        {
+            User = "bob",
+            Machine = "BOB-PC",
+            ProcessId = 4242,
+            NowUtc = DateTime.UtcNow - TimeSpan.FromMinutes(10),
+        }).Lease!;
+
+        using var doc = DatabaseDocument.Open(path);
+
+        Assert.False(doc.IsReadOnly);
+        Assert.Null(doc.ReadOnlyReason);
+        Assert.Equal(Environment.UserName, DocumentLock.ReadHolder(path)!.User);
+    }
+
+    [Fact]
+    public void SaveAsMovesTheSharedLockToTheNewPath()
+    {
+        var path = WriteSample();
+        var target = _temp.At("Copy.cdb");
+
+        using (var doc = DatabaseDocument.Open(path))
+        {
+            Assert.True(File.Exists(DocumentLock.PathFor(path)));
+
+            doc.SaveAs(target);
+
+            Assert.False(File.Exists(DocumentLock.PathFor(path)));
+            Assert.True(File.Exists(DocumentLock.PathFor(target)));
+            Assert.Equal(Environment.UserName, DocumentLock.ReadHolder(target)!.User);
+        }
+
+        Assert.False(File.Exists(DocumentLock.PathFor(target)));
+    }
+
+    [Fact]
+    public void SaveAsRefusesADestinationLockedByAnotherUser()
+    {
+        var path = WriteSample();
+        var busy = WriteSample("Busy.cdb");
+        using var other = DocumentLock.Acquire(busy, new LockOptions
+        {
+            User = "bob",
+            Machine = "BOB-PC",
+            ProcessId = 4242,
+        }).Lease!;
+
+        using var doc = DatabaseDocument.Open(path);
+        var ex = Assert.Throws<DocumentOpenException>(() => doc.SaveAs(busy));
+
+        Assert.Contains("locked by bob (BOB-PC)", ex.Message);
+        Assert.Equal(path, doc.Path);
+        Assert.False(doc.IsReadOnly);
+        Assert.Equal("bob", DocumentLock.ReadHolder(busy)!.User);
+        Assert.True(File.Exists(DocumentLock.PathFor(path)));
+    }
+
+    [Fact]
+    public void AnUntitledDocumentDoesNotCreateAScratchLock()
+    {
+        var scratch = _temp.At("scratch-lock.cdb");
+
+        using var doc = DatabaseDocument.CreateUntitled(scratch);
+
+        Assert.False(File.Exists(DocumentLock.PathFor(scratch)));
+    }
 }

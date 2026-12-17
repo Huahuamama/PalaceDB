@@ -58,8 +58,12 @@ public sealed partial class EditorHost
     /// <summary>Polls the file timestamp to notice writes from other programs (F15).</summary>
     private readonly System.Windows.Threading.DispatcherTimer _watchTimer;
 
+    /// <summary>Refreshes the shared lock file while the document is editable.</summary>
+    private readonly System.Windows.Threading.DispatcherTimer _lockTimer;
+
     private bool _backupAnnounced;
     private bool _checkingExternalChange;
+    private bool _lockLostAnnounced;
 
     /// <summary>
     /// Automatic test hook: answers the recovery and external-change prompts with the
@@ -84,8 +88,16 @@ public sealed partial class EditorHost
         {
             Interval = TimeSpan.FromSeconds(2),
         };
-        _watchTimer.Tick += (_, _) => CheckExternalChange();
+        _watchTimer.Tick += (_, _) =>
+        {
+            CheckExternalChange();
+            CheckDocumentLock();
+        };
         _watchTimer.Start();
+
+        _lockTimer = new System.Windows.Threading.DispatcherTimer { Interval = LockHeartbeatInterval };
+        _lockTimer.Tick += (_, _) => RefreshDocumentLock();
+        _lockTimer.Start();
 
         // A window that opened this file read-only because another one was editing it has
         // to hear about it when that window goes away, or it stays read-only for good.
@@ -102,8 +114,24 @@ public sealed partial class EditorHost
         OpenFileRegistry.Released -= OnWriteSlotReleased;
         _backupTimer.Stop();
         _watchTimer.Stop();
+        _lockTimer.Stop();
         _document?.Dispose();
         _document = null;
+    }
+
+    /// <summary>
+    /// How often the shared lock file gets a fresh heartbeat. Thirty seconds by default;
+    /// the environment variable only exists so the end-to-end tests do not have to wait.
+    /// </summary>
+    private static TimeSpan LockHeartbeatInterval
+    {
+        get
+        {
+            var text = Environment.GetEnvironmentVariable("PALACEDB_LOCK_HEARTBEAT_SECONDS");
+            return int.TryParse(text, out var seconds) && seconds > 0
+                ? TimeSpan.FromSeconds(seconds)
+                : TimeSpan.FromSeconds(30);
+        }
     }
 
     /// <summary>

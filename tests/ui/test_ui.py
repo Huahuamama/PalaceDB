@@ -34,7 +34,8 @@ DATA_DIR = os.path.join(WORK, "appdata")
 os.makedirs(DATA_DIR, exist_ok=True)
 os.environ["PALACEDB_DATA_DIR"] = DATA_DIR
 
-env = dict(os.environ, PALACEDB_CDP="9333", PALACEDB_BACKUP_SECONDS="2", PALACEDB_AUTOMATION="1")
+env = dict(os.environ, PALACEDB_CDP="9333", PALACEDB_BACKUP_SECONDS="2", PALACEDB_AUTOMATION="1",
+           PALACEDB_LOCK_HEARTBEAT_SECONDS="1")
 
 
 def set_clipboard(text):
@@ -5634,6 +5635,78 @@ check("detaching drops the binding", ok, evaluate("JSON.stringify(%s)" % SUB))
 check("and keeps the values it had",
       evaluate("(%s)[0] && (%s)[0].typeStr" % (SUB, SUB)) == '5:Low,Mid,High',
       evaluate("(%s)[0] && (%s)[0].typeStr" % (SUB, SUB)))
+
+# --- shared lock file: a file locked by another user opens read-only, then frees itself
+# A lock file next to the .cdb is how a shared OneDrive folder tells other people that
+# somebody is editing. The test plays the other user by writing the lock itself.
+evaluate("__palacedb.send('save')")
+wait_for("__palacedb.state.document && __palacedb.state.document.dirty === false", 10)
+LOCK_DIR = os.path.join(WORK, "shared")
+os.makedirs(LOCK_DIR, exist_ok=True)
+LOCK_DB = os.path.join(LOCK_DIR, "Locked.cdb")
+shutil.copy(evaluate("__palacedb.state.document.path"), LOCK_DB)
+LOCK_FILE = LOCK_DB + ".lock"
+
+
+def utc_iso(timestamp):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(timestamp))
+
+
+now = time.time()
+with open(LOCK_FILE, "w", encoding="utf-8") as handle:
+    json.dump({
+        "owner": "bob-owner",
+        "user": "bob",
+        "machine": "BOB-PC",
+        "pid": 4242,
+        "acquiredUtc": utc_iso(now - 60),
+        "heartbeatUtc": utc_iso(now),
+    }, handle)
+
+evaluate("__palacedb.send('openPath', {path: %s})" % json.dumps(LOCK_DB))
+ok = wait_for("__palacedb.state.document && __palacedb.state.document.name === 'Locked.cdb'", 25)
+check("the shared file opens", ok,
+      evaluate("__palacedb.state.document && __palacedb.state.document.name"))
+check("a file locked by another user is read-only",
+      evaluate("__palacedb.state.document && __palacedb.state.document.readOnly") is True,
+      evaluate("__palacedb.state.document && __palacedb.state.document.readOnlyReason"))
+reason = evaluate("__palacedb.state.document && __palacedb.state.document.readOnlyReason") or ""
+check("the reason names the other user", "locked by bob (BOB-PC)" in reason, reason)
+check("the status bar says read only",
+      evaluate("__palacedb.elements.statusMode.textContent") == "Read only",
+      evaluate("__palacedb.elements.statusMode.textContent"))
+holder = {}
+try:
+    holder = json.load(open(LOCK_FILE, encoding="utf-8"))
+except Exception:
+    pass
+check("the read-only window leaves the other user's lock alone",
+      holder.get("owner") == "bob-owner", holder)
+
+# The other user closes the file; the window takes the lock over by itself.
+os.remove(LOCK_FILE)
+ok = wait_for("__palacedb.state.document && __palacedb.state.document.readOnly === false", 12)
+check("releasing the other user's lock makes the window editable", ok,
+      evaluate("__palacedb.state.document && __palacedb.state.document.readOnlyReason"))
+check("the status bar turns editable",
+      evaluate("__palacedb.elements.statusMode.textContent") == "Editable",
+      evaluate("__palacedb.elements.statusMode.textContent"))
+first_heartbeat = None
+try:
+    first_heartbeat = json.load(open(LOCK_FILE, encoding="utf-8")).get("heartbeatUtc")
+except Exception:
+    pass
+check("the window writes its own lock file",
+      isinstance(first_heartbeat, str) and bool(first_heartbeat), first_heartbeat)
+time.sleep(1.8)
+second_heartbeat = None
+try:
+    second_heartbeat = json.load(open(LOCK_FILE, encoding="utf-8")).get("heartbeatUtc")
+except Exception:
+    pass
+check("the lock heartbeat is refreshed while the file stays open",
+      isinstance(second_heartbeat, str) and second_heartbeat != first_heartbeat,
+      (first_heartbeat, second_heartbeat))
 
 # --- starting without a file reopens the most recent database (F03)
 # The instance above has been opening files, so the recent list is populated. A launch

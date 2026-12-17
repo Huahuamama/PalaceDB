@@ -69,6 +69,30 @@ public sealed class DatabaseDocument : IDisposable
     /// </summary>
     private bool _blockedByOtherWindow;
 
+    /// <summary>Lock file held while this document is editable (null when read-only or untitled).</summary>
+    private DocumentLock? _fileLock;
+
+    /// <summary>Set when another user's <c>X.cdb.lock</c> makes the document read-only.</summary>
+    private bool _blockedByFileLock;
+
+    /// <summary>Who owns the lock file that blocks this document, for messages.</summary>
+    private LockHolder? _lockHolder;
+
+    /// <summary>
+    /// Set when the lock file could not be written at all (permissions, sync client
+    /// trouble). The lock is advisory, so the document stays editable and the host logs it.
+    /// </summary>
+    public string? LockWarning { get; private set; }
+
+    /// <summary>True while another user's lock file keeps this document read-only.</summary>
+    public bool IsBlockedByFileLock => _blockedByFileLock;
+
+    /// <summary>True while this document is waiting to become editable.</summary>
+    public bool IsWaitingForWriteSlot => _blockedByOtherWindow || _blockedByFileLock;
+
+    /// <summary>The holder of the lock file blocking this document, or null.</summary>
+    public LockHolder? BlockingLockHolder => _lockHolder;
+
     /// <summary>Write time of the file as this window last read or wrote it.</summary>
     private DateTime _stamp;
 
@@ -126,15 +150,9 @@ public sealed class DatabaseDocument : IDisposable
             document.IsReadOnly = true;
             document.ReadOnlyReason = "the file is read-only on disk";
         }
-        else if (!OpenFileRegistry.TryAcquire(path))
-        {
-            document.IsReadOnly = true;
-            document.ReadOnlyReason = "it is already open in another window";
-            document._blockedByOtherWindow = true;
-        }
         else
         {
-            document._heldPath = path;
+            document.AcquireWriteAccess();
         }
 
         document._savedCommand = null;
@@ -173,15 +191,9 @@ public sealed class DatabaseDocument : IDisposable
             document.IsReadOnly = true;
             document.ReadOnlyReason = "the file is read-only on disk";
         }
-        else if (!OpenFileRegistry.TryAcquire(path))
-        {
-            document.IsReadOnly = true;
-            document.ReadOnlyReason = "it is already open in another window";
-            document._blockedByOtherWindow = true;
-        }
         else
         {
-            document._heldPath = path;
+            document.AcquireWriteAccess();
         }
 
         document._savedCommand = null;
@@ -196,18 +208,7 @@ public sealed class DatabaseDocument : IDisposable
         var database = new Database();
         var meta = MetaStore.Load(path, database);
         var document = new DatabaseDocument(path, database, meta);
-
-        if (OpenFileRegistry.TryAcquire(path))
-        {
-            document._heldPath = path;
-        }
-        else
-        {
-            document.IsReadOnly = true;
-            document.ReadOnlyReason = "it is already open in another window";
-            document._blockedByOtherWindow = true;
-        }
-
+        document.AcquireWriteAccess();
         return document;
     }
 
@@ -218,11 +219,90 @@ public sealed class DatabaseDocument : IDisposable
     /// </summary>
     public static DatabaseDocument CreateUntitled(string scratchPath)
     {
-        var document = CreateNew(scratchPath);
-        document._untitled = true;
-        document._lastDirty = true;
+        var database = new Database();
+        var meta = MetaStore.Load(scratchPath, database);
+        var document = new DatabaseDocument(scratchPath, database, meta)
+        {
+            _untitled = true,
+            _lastDirty = true,
+        };
+
+        // No lock file or process slot for the scratch path: the database has no real
+        // file yet, and the first Save As takes the lock on the chosen destination.
         return document;
     }
+
+    /// <summary>
+    /// Takes the process write slot and the shared lock file together. Either both are
+    /// held (editable) or the document records why it is read-only. When the lock file
+    /// belongs to another window of this same user on this machine, the familiar
+    /// "another window" wording is used instead of "locked by yourself".
+    /// </summary>
+    private bool AcquireWriteAccess()
+    {
+        // Ask the shared lock file first. If it belongs to somebody else there is no
+        // reason to touch the local slot at all — releasing a slot that was just taken
+        // would announce it and could wake this very document's takeover check again.
+        var outcome = DocumentLock.Acquire(Path);
+        if (outcome.Holder is { } holder)
+        {
+            _heldPath = null;
+            _fileLock = null;
+            _blockedByFileLock = true;
+            _blockedByOtherWindow = false;
+            _lockHolder = holder;
+            IsReadOnly = true;
+            ReadOnlyReason = IsSameMachineAndUser(holder)
+                ? "it is already open in another window"
+                : "locked by " + holder.Display;
+            return false;
+        }
+
+        if (!outcome.Acquired)
+        {
+            // The lock file could not be written at all. A lock is advisory: keep editing
+            // with the local slot rather than making a writable file read-only for no reason.
+            LockWarning = outcome.Error;
+            _fileLock = null;
+            _lockHolder = null;
+            _blockedByFileLock = false;
+        }
+        else
+        {
+            LockWarning = null;
+            _fileLock = outcome.Lease;
+            _lockHolder = null;
+            _blockedByFileLock = false;
+        }
+
+        if (!OpenFileRegistry.TryAcquire(Path))
+        {
+            // Another window in this process holds the file. That window normally holds
+            // the lock file too, so the branch above catches it; if its lock could not be
+            // written, drop the lease we just took rather than leaving a stray lock.
+            _fileLock?.Dispose();
+            _fileLock = null;
+            _heldPath = null;
+            _blockedByOtherWindow = true;
+            _blockedByFileLock = false;
+            _lockHolder = null;
+            IsReadOnly = true;
+            ReadOnlyReason = "it is already open in another window";
+            return false;
+        }
+
+        _heldPath = Path;
+        _blockedByOtherWindow = false;
+        _blockedByFileLock = false;
+        _lockHolder = null;
+        IsReadOnly = false;
+        ReadOnlyReason = null;
+        return true;
+    }
+
+    private static bool IsSameMachineAndUser(LockHolder holder) =>
+        string.Equals(holder.Machine, Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(holder.User, Environment.UserName, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsFileReadOnly(string path)
     {
@@ -338,23 +418,59 @@ public sealed class DatabaseDocument : IDisposable
     {
         lock (_gate)
         {
+            var moving = !string.Equals(
+                OpenFileRegistry.Normalize(newPath), OpenFileRegistry.Normalize(Path),
+                StringComparison.OrdinalIgnoreCase);
+
             // Writing over a file another window is editing would lose its changes.
-            if (!string.Equals(OpenFileRegistry.Normalize(newPath), OpenFileRegistry.Normalize(Path),
-                    StringComparison.OrdinalIgnoreCase)
-                && OpenFileRegistry.IsHeld(newPath))
+            if (moving && OpenFileRegistry.IsHeld(newPath))
             {
                 throw new DocumentOpenException(
                     $"'{System.IO.Path.GetFileName(newPath)}' is already open in another window. " +
                     "Close that window first.");
             }
 
+            // Take the destination's shared lock before writing anything there. A stale
+            // lock is taken over here; a live one refuses the move before the old path is
+            // released or the new file is touched.
+            DocumentLock? newLock = null;
+            string? newLockWarning = null;
+            if (moving)
+            {
+                // The destination folder may not exist yet; AtomicFile would create it
+                // later, but the lock file has to be written into it first.
+                var targetFolder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(newPath));
+                if (!string.IsNullOrEmpty(targetFolder))
+                    Directory.CreateDirectory(targetFolder);
+
+                var outcome = DocumentLock.Acquire(newPath);
+                if (outcome.Holder is { } holder)
+                {
+                    throw new DocumentOpenException(
+                        $"'{System.IO.Path.GetFileName(newPath)}' is locked by {holder.Display}. " +
+                        "Close that document first.");
+                }
+
+                newLock = outcome.Lease;
+                newLockWarning = outcome.Error;
+            }
+
             var text = CdbWriter.Write(Database);
-            AtomicFile.WriteText(newPath, text);
+            try
+            {
+                AtomicFile.WriteText(newPath, text);
+            }
+            catch
+            {
+                newLock?.Dispose();
+                throw;
+            }
 
             // The old path keeps no recovery point once the document has moved on.
             AtomicFile.TryDelete(BackupPath);
 
             var previous = _heldPath;
+            var previousLock = _fileLock;
             Path = newPath;
             Meta.MoveTo(newPath);
             Meta.Save(force: true);
@@ -364,41 +480,59 @@ public sealed class DatabaseDocument : IDisposable
 
             _heldPath = OpenFileRegistry.TryAcquire(newPath) ? newPath : null;
 
+            if (moving)
+            {
+                previousLock?.Dispose();
+                _fileLock = newLock;
+                LockWarning = newLockWarning;
+            }
+
             _pendingMerge = false;
             _untitled = false;
             _savedCommand = Commands.UndoHistory.Count > 0 ? Commands.UndoHistory[^1] : null;
             IsReadOnly = false;
             ReadOnlyReason = null;
             _blockedByOtherWindow = false;
+            _blockedByFileLock = false;
+            _lockHolder = null;
             TouchStamp();
             RaiseDirtyIfChanged();
         }
     }
 
     /// <summary>
-    /// Takes the write slot once the window that held it has closed, so a window that
-    /// was opened read-only for that reason becomes editable instead of staying read-only
-    /// for the rest of the session.
+    /// Takes the write slot once the window that held it has closed (or the lock file of
+    /// another user has gone away), so a document that was opened read-only for that
+    /// reason becomes editable instead of staying read-only for the rest of the session.
     ///
     /// Returns false when this document is read-only for another reason (the metadata
-    /// asks for it, or the file itself is read-only), or when another window took the
+    /// asks for it, or the file itself is read-only), or when another editor took the
     /// slot first.
     /// </summary>
     public bool TryTakeOverWriteSlot()
     {
         lock (_gate)
         {
-            if (!_blockedByOtherWindow)
+            if (!IsReadOnly || !IsWaitingForWriteSlot)
                 return false;
 
-            if (!OpenFileRegistry.TryAcquire(Path))
-                return false;
+            return AcquireWriteAccess();
+        }
+    }
 
-            _heldPath = Path;
-            _blockedByOtherWindow = false;
-            IsReadOnly = false;
-            ReadOnlyReason = null;
-            return true;
+    /// <summary>
+    /// Refreshes the heartbeat of the lock file held by this document. Returns true when
+    /// there is nothing to refresh (read-only, untitled) or the refresh worked; false when
+    /// the lock file now belongs to somebody else and this window should warn the user.
+    /// </summary>
+    public bool RefreshLock()
+    {
+        lock (_gate)
+        {
+            if (IsReadOnly || _fileLock is null)
+                return true;
+
+            return _fileLock.Refresh();
         }
     }
 
@@ -484,6 +618,11 @@ public sealed class DatabaseDocument : IDisposable
     public void Dispose()
     {
         Commands.Changed -= OnCommandsChanged;
+
+        // Drop the shared lock file before the process slot, so a window waiting to take
+        // over sees both free at once.
+        _fileLock?.Dispose();
+        _fileLock = null;
 
         if (_heldPath is { } held)
         {

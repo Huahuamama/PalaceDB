@@ -211,6 +211,9 @@ public sealed partial class EditorHost
             if (document.IsReadOnly && document.ReadOnlyReason is { } reason)
                 SendToast($"Opened read-only: {reason}.", "warning");
 
+            if (document.LockWarning is { } lockWarning)
+                App.Log("Shared lock unavailable for " + document.Path + ": " + lockWarning);
+
             if (document.LoadWarning is { } warning)
                 SendToast(warning, "warning");
         }
@@ -262,6 +265,7 @@ public sealed partial class EditorHost
         _formatter = new CellFormatter(document.Database, document.Index);
         _images = new ImageResolver(Path.GetDirectoryName(document.Path) ?? string.Empty);
         _backupAnnounced = false;
+        _lockLostAnnounced = false;
 
         // Remembered window geometry is per file, and only the first file of a window
         // is allowed to move it (F17).
@@ -425,6 +429,54 @@ public sealed partial class EditorHost
         }
     }
 
+    /// <summary>
+    /// Notices that the shared lock file blocking this document is gone (the other user
+    /// closed the file, or left a stale lock). Runs on the watch timer, so a read-only
+    /// window opens up on its own shortly after the lock is released.
+    /// </summary>
+    private void CheckDocumentLock()
+    {
+        if (_document is null || !_document.IsReadOnly || !_document.IsWaitingForWriteSlot)
+            return;
+
+        try
+        {
+            if (!_document.TryTakeOverWriteSlot())
+                return;
+
+            SendDocument();
+            SendToast("The lock on this file was released, so it can be edited here now.", "info");
+        }
+        catch (Exception ex)
+        {
+            App.Log("Shared lock check failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Rewrites the heartbeat of the lock file this window holds. If another editor took
+    /// the lock over (possible when a sync client lagged past the TTL), warn once; the
+    /// external-change check still protects the file itself.
+    /// </summary>
+    private void RefreshDocumentLock()
+    {
+        if (_document is null || _document.IsReadOnly)
+            return;
+
+        try
+        {
+            if (_document.RefreshLock() || _lockLostAnnounced)
+                return;
+
+            _lockLostAnnounced = true;
+            SendToast("The shared lock on this file was taken by another user. Saving may overwrite their changes.", "warning");
+        }
+        catch (Exception ex)
+        {
+            App.Log("Shared lock refresh failed: " + ex.Message);
+        }
+    }
+
     /// <summary>Reopens the current path, throwing away the in-memory state.</summary>
     private void ReloadFromDisk(string message)
     {
@@ -434,15 +486,21 @@ public sealed partial class EditorHost
         var path = _document.Path;
         var sheet = _currentSheet;
 
-        _document.Dispose();
-        _document = null;
-        _formatter = null;
-
         try
         {
-            _document = DatabaseDocument.Open(path);
+            // Hold back the release announcement while the old document is swapped for
+            // the reloaded one, so another window cannot take the slot in the gap.
+            using (OpenFileRegistry.DeferNotifications())
+            {
+                _document.Dispose();
+                _document = null;
+                _formatter = null;
+                _document = DatabaseDocument.Open(path);
+            }
+
             _formatter = new CellFormatter(_document.Database, _document.Index);
             _backupAnnounced = false;
+            _lockLostAnnounced = false;
             _currentSheet = _document.Database.GetSheet(sheet ?? string.Empty)?.Name
                             ?? _document.Database.VisibleSheets.FirstOrDefault()?.Name;
 

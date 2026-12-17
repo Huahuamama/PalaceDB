@@ -25,6 +25,7 @@ PalaceDB is a Windows desktop editor for CastleDB .cdb game data files. It provi
 - Automatic backups and recovery.
 - Reopens the most recent database on start-up; recent files open in their own window.
 - Read-only access when the same database is open in another window.
+- Shared-folder collaboration: opening a database writes `X.cdb.lock` next to it, so other people opening the same file through OneDrive (or another synced folder) get it read-only until it is closed.
 
 ## Installation
 
@@ -57,6 +58,7 @@ PalaceDB uses two files:
 | --- | --- |
 | `.cdb` | Table definitions, column definitions, row data, and separator metadata. |
 | `.cdb.meta.json` | Column widths, row background colors, table templates, public type definitions, hidden columns, folded row groups, window position, and theme. |
+| `.cdb.lock` | Temporary shared lock while the database is open (user, machine, heartbeat). Removed on close; not part of the data. |
 
 The `.cdb` format is compatible with CastleDB. Untouched file content is preserved when saving.
 
@@ -130,6 +132,7 @@ PalaceDB 是一个 Windows 桌面端编辑器，用于编辑 [CastleDB](https://
 - 自动备份与数据恢复。
 - 启动时自动打开最近编辑过的数据库；最近文件在新窗口中打开。
 - 同一数据库在多个窗口打开时，后续窗口以只读模式运行。
+- 支持共享目录（OneDrive 等）多人协作：打开文件时在同目录写 `X.cdb.lock` 锁定，其他人打开同一个文件时只读，关闭后自动解锁。
 
 ## 安装
 
@@ -165,6 +168,7 @@ PalaceDB 使用两个文件：
 | --- | --- |
 | `.cdb` | 数据表定义、列定义、行数据及分隔线信息。 |
 | `.cdb.meta.json` | 列宽、行底色、表模板、公共类型定义、隐藏列、折叠的行分组、窗口位置和配色。 |
+| `.cdb.lock` | 打开期间的临时共享锁（记录用户、机器、心跳），关闭时删除；不属于游戏数据。 |
 
 `.cdb` 与 CastleDB 格式兼容。保存时会保留未修改的文件内容。
 
